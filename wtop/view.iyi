@@ -10,7 +10,7 @@ import std/text
 import std/time::{Location}
 import wtop/counters::{GpuInfo}
 import wtop/drawing::*
-import wtop/monitor::{Grouping, Heading, Line, Part, Place, Plot, State, SortKey}
+import wtop/monitor::{Grouping, Heading, Line, Part, Place, Plot, State, SortKey, called}
 import wtop/past::{Event, span_text}
 import wtop/sampling::{DiskRow, ProcessRow, Snapshot}
 import wtop/themes::{THEMES}
@@ -35,10 +35,11 @@ KEYS = [
   {"c m i w u", "sort by CPU, memory, I/O, network, GPU"},
   {"p n t d", "by pid, name, threads, memory growth"},
   {"g", "one line for each program"},
-  {"e", "processes as a tree"},
+  {"e  Tab", "processes as a tree, fold a branch"},
   {"f  /", "by name, service, pid, :port or C:\\file"},
   {"Enter", "details of the process"},
   {"x  Delete", "end it, after asking"},
+  {"X", "end it and all it started"},
   {"s", "suspend it, or let it go on"},
   {"<  >", "lower or raise its priority"},
   {"[ ]  { }", "go back and forward in time, by a minute"},
@@ -50,8 +51,7 @@ KEYS = [
   {"+ -", "sample less or more often"},
   {"1 2 3 4 5", "hide or show a panel"},
   {"T", "another theme"},
-  {"Esc", "leave details, filter, the past"},
-  {"q", "quit"},
+  {"Esc  q", "leave details, filter, the past; quit"},
 ]
 
 # The frame for a terminal of *columns* by *rows*: that many lines, each
@@ -500,7 +500,7 @@ def process_line(state : State, line : Line, columns : Array(Column)) : String
     width = column.width
     case column.key
     in Nil              then little_graph(state.trail(line, width * 2), width)
-    in SortKey::Pid     then paint(right(line.count > 1 ? "" : row.pid.to_s, width), Palette.dim)
+    in SortKey::Pid     then paint(right(line.count > 1 && state.grouping == Grouping::Program ? "" : row.pid.to_s, width), Palette.dim)
     in SortKey::Name    then name_cell(state, line, width)
     in SortKey::Threads then paint(right(row.threads.to_s, width), Palette.dim)
     in SortKey::Memory  then right(size_text(row.memory), width)
@@ -530,7 +530,9 @@ def growth_cell(growth : Int64, width : Int32) : String
 end
 
 def name_cell(state : State, line : Line, width : Int32) : String
-  count = line.count > 1 ? " ×#{line.count}" : ""
+  count = ""
+  # Of a branch that is folded, how many are in it besides.
+  count = state.grouping == Grouping::Tree ? " +#{line.count - 1}" : " ×#{line.count}" if line.count > 1
   branch = line.branch.size > width // 2 ? "… " : line.branch
   halted = line.row.suspended ? "  suspended" : ""
   name = cut(plain(line.row.name), width - branch.size - count.size - halted.size)
@@ -635,8 +637,7 @@ def footer(state : State, width : Int32) : String
     verb = state.suspending ? "suspend" : "end"
     them = doomed.size == 1 ? "it" : "them"
     keys = " y #{verb} #{them}, any other key #{state.suspending ? "lets #{them} run" : "keeps #{them}"} "
-    name = plain(doomed[0].name)
-    question = doomed.size == 1 ? " #{verb.capitalize} #{name} (#{doomed[0].pid})?" : " #{verb.capitalize} all #{doomed.size} processes of #{name}?"
+    question = " #{verb.capitalize} #{plain(called(doomed, state.young))}?"
     return paint(fit(question, width - keys.size), Palette.warning, true) + paint(keys, Palette.dim)
   end
   return paint(fit(" " + state.notice, width), Palette.warning) unless state.notice.empty?

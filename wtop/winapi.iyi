@@ -299,7 +299,7 @@ end
 def refusal : EndError
   code = LibWtopKernel.GetLastError
   case code
-  when ERROR_ACCESS_DENIED     then EndError.new("access denied")
+  when ERROR_ACCESS_DENIED     then EndError.new("access denied; it may take an administrator")
   when ERROR_INVALID_PARAMETER then EndError.new("it has already ended")
   else                              EndError.new("Windows error #{code}")
   end

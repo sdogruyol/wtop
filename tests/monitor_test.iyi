@@ -187,8 +187,67 @@ test "the tree hangs processes under the one that started them" do
   s = state(family)
   type(s, "e")
   names = s.lines.map { |line| "#{line.branch}#{line.row.pid}" }
+  # Of the two that 10 started, 20 has more with what it started itself.
   # lost.exe is older than the process that now has its parent's pid.
-  assert_eq ["10", "├ 40", "└ 20", "  └ 30", "50"], names
+  assert_eq ["10", "├ 20", "│ └ 30", "└ 40", "50"], names
+  # By name and pid it is their own that counts.
+  type(s, "n")
+  assert_eq ["50", "10", "├ 40", "└ 20", "  └ 30"], s.lines.map { |line| "#{line.branch}#{line.row.pid}" }
+end
+
+def drawn(state : State) : Array(String)
+  state.lines.map { |line| "#{line.branch}#{line.row.pid}#{line.count > 1 ? " +#{line.count - 1}" : ""}" }
+end
+
+test "Tab folds a branch into one line, with all it has" do
+  s = state(family)
+  type(s, "ej\t")
+  assert_eq ["10", "├ 20 +1", "└ 40", "50"], drawn(s)
+  folded = s.lines[1]
+  assert_eq 6.0, folded.row.cpu
+  assert_eq 500_u64, folded.row.memory
+  text = Ansi.strip(frame(s, 120, 40).join("\n"))
+  assert text.includes?("├ web.exe +1")
+  assert text.includes?("    20 ├ web.exe")
+  # It stays folded, and has what is started later too.
+  s.update(snapshot(family + [row(60, "new.exe", 9.0, 1, parent: 30, started: 9)], at: 1))
+  assert_eq ["10", "├ 20 +2", "└ 40", "50"], drawn(s)
+  assert_eq 20_u64, s.lines[s.cursor].row.pid
+  # x is for all of the line, the first of them first.
+  type(s, "x")
+  assert Ansi.strip(frame(s, 120, 40)[39]).starts_with?(" End web.exe (20) and the 2 it started?")
+  type(s, "y")
+  assert_eq [20_u64, 30_u64, 60_u64], ended(s)
+  type(s, "\t")
+  assert_eq ["10", "├ 20", "│ └ 30", "│   └ 60", "└ 40", "50"], drawn(s)
+  # On the last leaf it folds what that hangs on, and the cursor goes there.
+  type(s, "jjj\t")
+  assert_eq ["10 +4", "50"], drawn(s)
+  assert_eq 0, s.cursor
+  # What stands alone has nothing to fold.
+  type(s, "\t\e[F\t")
+  assert_eq 6, s.lines.size
+  type(s, "e\t")
+  assert s.notice.includes?("which e shows")
+end
+
+test "X ends a process and all it started" do
+  s = state(family)
+  # The table is sorted by load: 40, 30, 20, 10, 50.
+  type(s, "jjX")
+  assert Ansi.strip(frame(s, 120, 40)[39]).starts_with?(" End web.exe (20) and the 1 it started?")
+  type(s, "n")
+  assert_nil s.take_confirmed
+  type(s, "Xy")
+  assert_eq [20_u64, 30_u64], ended(s)
+  # What started nothing is asked about as ever.
+  type(s, "\e[HX")
+  assert Ansi.strip(frame(s, 120, 40)[39]).starts_with?(" End shell.exe (40)?")
+  type(s, "ngX")
+  assert Ansi.strip(frame(s, 120, 40)[39]).starts_with?(" End all 3 processes of web.exe and the 1 they started?")
+  type(s, "y")
+  confirmed = s.take_confirmed
+  assert !confirmed.nil? && confirmed[1] == 1 && confirmed[0].size == 4
 end
 
 test "going back shows an old sample, which stays while new ones come" do
@@ -424,7 +483,8 @@ test "settings come back, and nonsense in them is skipped" do
 end
 
 def ended(state : State) : Array(UInt64)
-  state.take_confirmed.map { |r| r.pid }
+  confirmed = state.take_confirmed
+  confirmed.nil? ? [] of UInt64 : confirmed[0].map { |r| r.pid }
 end
 
 NOBODY = [] of UInt64
@@ -621,9 +681,9 @@ test "s suspends after a yes, and lets go on without" do
   type(s, "n")
   assert_nil s.take_halted
   type(s, "sy")
-  assert s.take_confirmed.empty?
+  assert_nil s.take_confirmed
   halted = s.take_halted
-  assert !halted.nil? && halted[1] && halted[0].size == 1
+  assert !halted.nil? && halted[2] && halted[0].size == 1
   assert_nil s.take_halted
   # Of a program those that are not yet.
   type(s, "gs")
@@ -632,19 +692,57 @@ test "s suspends after a yes, and lets go on without" do
   assert Ansi.strip(frame(s, 120, 40).join("\n")).includes?("a.exe  suspended")
   type(s, "s")
   halted = s.take_halted
-  assert !halted.nil? && !halted[1] && halted[0][0].pid == 20_u64
+  assert !halted.nil? && !halted[2] && halted[0][0].pid == 20_u64
   # The question after it is about ending again.
   type(s, "\e[Hsny")
   type(s, "xy")
   assert_nil s.take_halted
-  assert_eq 1, s.take_confirmed.size
+  assert_eq 1, ended(s).size
 end
 
 test "what wtop runs in is not suspended" do
-  s = state([row(4, "terminal.exe", 0.0, 1, started: 1), row(8, "shell.exe", 0.0, 1, 4, 2), row(12, "wtop.exe", 0.0, 1, 8, 3),
-             row(16, "job.exe", 0.0, 1, 8, 4), row(20, "WindowsTerminal.exe", 0.0, 1, 0, 5)])
-  carried = s.snapshot.processes.select { |row| s.carries?(row, 12_u64) }
+  s = hosted
+  carried = s.snapshot.processes.select { |row| s.carries?(row) }
   assert_eq [4_u64, 8_u64, 20_u64], carried.map { |row| row.pid }
+end
+
+# A terminal with wtop in it, pid 12.
+def hosted : State
+  rows = [row(4, "terminal.exe", 0.0, 1, started: 1), row(8, "shell.exe", 0.0, 1, 4, 2), row(12, "wtop.exe", 0.0, 1, 8, 3),
+          row(16, "job.exe", 0.0, 1, 8, 4), row(20, "WindowsTerminal.exe", 0.0, 1, 0, 5)]
+  made = State.new(snapshot(rows), "Test CPU", 12_u64)
+  place(made, 5)
+  made
+end
+
+test "what wtop runs in is not ended with all it started" do
+  s = hosted
+  type(s, "pX")
+  assert s.doomed.empty?
+  assert s.notice.includes?("wtop is one of the processes terminal.exe started")
+  # Alone it can be, and so can what has nothing to do with wtop.
+  type(s, "x")
+  assert_eq 1, s.doomed.size
+  type(s, "njjjX")
+  assert_eq [16_u64], s.doomed.map { |row| row.pid }
+  # Folded, all of it is one line.
+  type(s, "ne")
+  type(s, "\e[H\tx")
+  assert s.doomed.empty?
+  type(s, "s")
+  assert s.doomed.empty? && s.notice.includes?("wtop is one of")
+end
+
+test "a line is what it was after X and no" do
+  s = state([row(10, "a.exe", 3.0, 1), row(11, "a.exe", 2.0, 1), ProcessRow.new(20_u64, "b.exe", 1, 0.0, 1_u64, SECOND, parent: 10_u64), ProcessRow.new(21_u64, "c.exe", 1, 0.0, 1_u64, 2_u64 * SECOND, parent: 20_u64)])
+  type(s, "g")
+  2.times do
+    type(s, "X")
+    assert_eq [10_u64, 11_u64, 20_u64, 21_u64], s.doomed.map { |row| row.pid }
+    assert Ansi.strip(frame(s, 120, 40).join("\n")).includes?("End all 2 processes of a.exe and the 2 they started?")
+    type(s, "n")
+    assert_eq 2, s.lines[0].count
+  end
 end
 
 test "the past begins with the first sample that has loads" do

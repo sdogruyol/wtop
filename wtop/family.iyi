@@ -1,0 +1,46 @@
+# Which process started which.
+module wtop/family
+
+import std/int
+import wtop/sampling::{ProcessRow}
+
+# Whether *parent* can be what started *child*. A process may have got the
+# pid of one that ended, but a parent is always the older one.
+pub def older?(parent : ProcessRow, child : ProcessRow) : Bool
+  parent.started < child.started || (parent.started == child.started && parent.pid < child.pid)
+end
+
+# What *roots* started among *rows*, and what that started, each after the
+# one that started it.
+pub def offspring(roots : Array(ProcessRow), rows : Array(ProcessRow)) : Array(ProcessRow)
+  now = Hash(UInt64, ProcessRow).new
+  children = Hash(UInt64, Array(ProcessRow)).new
+  rows.each do |row|
+    now[row.pid] = row
+    mine = children[row.parent]?
+    if mine.is_a?(Array(ProcessRow))
+      mine << row
+    else
+      children[row.parent] = [row]
+    end
+  end
+  found = [] of ProcessRow
+  seen = Hash(UInt64, UInt64).new
+  waiting = roots.map { |row| row }
+  roots.each { |row| seen[row.pid] = row.started }
+  until waiting.empty?
+    parent = waiting.shift
+    mine = children[parent.pid]?
+    next unless mine.is_a?(Array(ProcessRow))
+    # Once it has ended another may have its pid, and children of its own.
+    heir = now[parent.pid]?
+    mine.each do |row|
+      next if !older?(parent, row) || seen[row.pid]? == row.started
+      next if heir.is_a?(ProcessRow) && !heir.same?(parent) && older?(heir, row)
+      seen[row.pid] = row.started
+      found << row
+      waiting << row
+    end
+  end
+  found
+end

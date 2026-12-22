@@ -12,7 +12,8 @@ import wtop/sockets::{sockets}
 import wtop/winapi::{NativeError, EndError, end_process, process_details, shift_priority, suspend_process}
 import wtop/heap::{mark_alone, tidy}
 import wtop/holders::{HoldersError, holders}
-import wtop/monitor::{State}
+import wtop/family::{offspring}
+import wtop/monitor::{State, called}
 import wtop/services::{services}
 import wtop/settings::{load_settings, save_settings}
 import wtop/view::{frame}
@@ -43,7 +44,7 @@ end
 def start(sampler : Sampler) : State
   first = sampler.sample
   case first
-  in Snapshot    then State.new(first, sampler.cpu_name)
+  in Snapshot    then State.new(first, sampler.cpu_name, Process.pid.to_u64)
   in NativeError then fail(first.message)
   end
 end
@@ -58,24 +59,48 @@ def refresh(sampler : Sampler, state : State, second : Bool) : Bool
 end
 
 # Ends the processes the person said yes to, and answers whether any did.
-def end_confirmed(state : State) : Bool
-  rows = state.take_confirmed
-  return false if rows.empty?
+def end_confirmed(sampler : Sampler, state : State) : Bool
+  confirmed = state.take_confirmed
+  return false if confirmed.nil?
+  rows = confirmed[0]
+  young = confirmed[1]
+  who = called(rows, young)
   refused = [] of String
-  rows.each do |row|
+  rows.each_with_index do |row, i|
     outcome = end_process(row.pid, row.started)
-    refused << outcome.message if outcome.is_a?(EndError)
+    next unless outcome.is_a?(EndError)
+    refused << outcome.message
+    if i == 0 && young > 0
+      # What started the others goes on, and so do they.
+      state.tell("#{who} were not ended: #{outcome.message}")
+      return false
+    end
   end
-  name = rows[0].name
-  if rows.size == 1
-    name = "#{name} (#{rows[0].pid})"
-    state.tell(refused.empty? ? "Ended #{name}" : "#{name} was not ended: #{refused[0]}")
-  elsif refused.empty?
-    state.tell("Ended #{rows.size} processes of #{name}")
+  # Some may have started another before they were ended.
+  if young > 0
+    3.times do
+      more = offspring(rows, sampler.processes).reject { |row| rows.any? { |other| other.same?(row) } }
+      break if more.empty?
+      more.each do |row|
+        end_process(row.pid, row.started)
+        rows << row
+      end
+    end
+  end
+  tell(state, rows.size, refused, "Ended #{who}", "#{who} #{rows.size == 1 ? "was" : "were"} not ended", "Of #{who} not all were ended")
+end
+
+# Says what came of doing something to *count* processes: *done* if none of
+# them *refused*, *undone* if all did, or *some*. Answers whether any did not.
+def tell(state : State, count : Int32, refused : Array(String), done : String, undone : String, some : String) : Bool
+  if refused.empty?
+    state.tell(done)
+  elsif refused.size >= count
+    state.tell("#{undone}: #{refused[0]}")
   else
-    state.tell("Ended #{rows.size - refused.size} of #{rows.size} processes of #{name}; the first not ended: #{refused[0]}")
+    state.tell("#{some}, #{refused.size} refused, the first of them: #{refused[0]}")
   end
-  refused.size < rows.size
+  refused.size < count
 end
 
 # Suspends the processes the person chose, or lets them go on, and answers
@@ -84,25 +109,21 @@ def halt_chosen(state : State) : Bool
   chosen = state.take_halted
   return false if chosen.nil?
   rows = chosen[0]
+  suspend = chosen[2]
   refused = [] of String
   rows.each do |row|
-    if chosen[1] && state.carries?(row, Process.pid.to_u64)
+    if suspend && state.carries?(row)
       refused << "wtop would stop with it"
       next
     end
-    outcome = suspend_process(row.pid, row.started, chosen[1])
+    outcome = suspend_process(row.pid, row.started, suspend)
     refused << outcome.message if outcome.is_a?(EndError)
   end
-  name = rows.size == 1 ? "#{rows[0].name} (#{rows[0].pid})" : rows[0].name
-  done = chosen[1] ? "suspended" : "let go on"
-  if refused.size == rows.size
-    state.tell("#{name} was not #{done}: #{refused[0]}")
-  elsif !refused.empty?
-    state.tell("#{rows.size - refused.size} of #{rows.size} processes of #{name} were #{done}; the first refused: #{refused[0]}")
-  else
-    state.tell(chosen[1] ? "Suspended #{name}; s lets it go on" : "#{name} goes on")
-  end
-  refused.size < rows.size
+  who = called(rows, chosen[1])
+  verb = rows.size == 1 ? "was" : "were"
+  what = suspend ? "suspended" : "let go on"
+  done = suspend ? "Suspended #{who}; s lets #{rows.size == 1 ? "it" : "them"} go on" : "Let #{who} go on"
+  tell(state, rows.size, refused, done, "#{who} #{verb} not #{what}", "Of #{who} not all were #{what}")
 end
 
 # Changes the priority of the processes the person chose.
@@ -119,14 +140,9 @@ def shift_chosen(state : State) : Nil
     in EndError then refused << outcome.message
     end
   end
-  name = rows.size == 1 ? "#{rows[0].name} (#{rows[0].pid})" : rows[0].name
-  if refused.size == rows.size
-    state.tell("The priority of #{name} was not changed: #{refused[0]}")
-  elsif refused.empty?
-    state.tell("The priority of #{name} is #{now} now")
-  else
-    state.tell("The priority of #{rows.size - refused.size} of #{rows.size} processes of #{name} is #{now} now; the first refused: #{refused[0]}")
-  end
+  who = rows.size == 1 ? called(rows, 0) : rows[0].name
+  tell(state, rows.size, refused, "The priority of #{who} is #{now} now", "The priority of #{who} was not changed", "The priority of #{who} is #{now} now")
+  nil
 end
 
 # Asks Windows about the process whose details are open, once, and about the
@@ -195,7 +211,7 @@ def watch(sampler : Sampler, state : State) : Nil
       when key = keys.receive
         if key.is_a?(KeyEvent) && !key.none? && state.press(key)
           # Soon enough to see it gone, whatever the interval.
-          due = now_ms + 250 if end_confirmed(state) || halt_chosen(state)
+          due = now_ms + 250 if end_confirmed(sampler, state) || halt_chosen(state)
           shift_chosen(state)
           stale = true
           more.send(true)

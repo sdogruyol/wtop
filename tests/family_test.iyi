@@ -1,0 +1,40 @@
+module tests/family_test
+
+import wtop/family::{offspring, older?}
+import wtop/sampling::{ProcessRow}
+
+def row(pid : Int32, parent : Int32, started : Int32) : ProcessRow
+  ProcessRow.new(pid.to_u64, "p#{pid}.exe", 1, 0.0, 1_u64, started.to_u64, parent: parent.to_u64)
+end
+
+def pids(rows : Array(ProcessRow)) : Array(Int32)
+  rows.map { |row| row.pid.to_i32 }
+end
+
+test "a parent is the older one" do
+  assert older?(row(4, 0, 1), row(8, 4, 2))
+  assert !older?(row(8, 4, 2), row(4, 0, 1))
+  # Windows starts some at the same moment, the parent first.
+  assert older?(row(4, 0, 1), row(8, 4, 1))
+  assert !older?(row(4, 4, 1), row(4, 4, 1))
+end
+
+test "what a process started comes after it, and what that started too" do
+  rows = [row(16, 12, 5), row(12, 8, 4), row(8, 4, 2), row(20, 8, 3), row(4, 0, 1), row(24, 4, 6), row(28, 0, 7)]
+  assert_eq [8, 24, 12, 20, 16], pids(offspring([rows[4]], rows))
+  assert_eq [12, 20, 16], pids(offspring([rows[2]], rows))
+  assert offspring([rows[6]], rows).empty?
+  # Of several, each is named once.
+  assert_eq [24, 20, 16], pids(offspring([rows[4], rows[2], rows[1]], rows))
+end
+
+test "a pid given again leaves the old children to nobody, and the new to its new process" do
+  first = row(8, 4, 2)
+  second = row(8, 4, 10)
+  rows = [second, row(12, 8, 3), row(16, 8, 11), row(20, 12, 4)]
+  # Those of the one that ended.
+  assert_eq [12, 20], pids(offspring([first], rows))
+  assert_eq [16], pids(offspring([second], rows))
+  # Without anybody at the pid they are all that one's.
+  assert_eq [12, 16, 20], pids(offspring([first], rows[1, 3]))
+end

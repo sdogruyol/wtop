@@ -52,6 +52,10 @@ pub struct ProcessRow
   def same?(other : ProcessRow) : Bool
     @pid == other.pid && @started == other.started
   end
+
+  def with(suspended : Bool) : ProcessRow
+    ProcessRow.new(@pid, @name, @threads, @cpu, @memory, @started, @parent, @io, @gpu, @handles, @priority, @gpu_memory, @down, @up, suspended)
+  end
 end
 
 # A drive between two readings; the rates are bytes a second.
@@ -278,6 +282,13 @@ pub class Sampler
       processes.each { |process| @processes[process.pid] = process }
     end
     snapshot
+  end
+
+  # The processes there are now, without what they do.
+  def processes : Array(ProcessRow)
+    now = @native.processes
+    return [] of ProcessRow if now.is_a?(NativeError)
+    process_rows(Hash(UInt64, RawProcess).new, now, 0.0, 0.0, Hash(UInt64, Float64).new)
   end
 
   private def temperature(time : UInt64) : Int32

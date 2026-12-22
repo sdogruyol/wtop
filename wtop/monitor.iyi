@@ -4,6 +4,7 @@ module wtop/monitor
 import std/int
 import std/text
 import std/traits
+import wtop/family::{offspring, older?}
 import wtop/past::{Event, Past, span_text}
 import wtop/sampling::{Snapshot, ProcessRow}
 import wtop/services::{Service}
@@ -71,15 +72,18 @@ MINUTE = 600_000_000_u64
 
 # A line of the table: a process, or a program with the sums of its
 # processes. *branch* is what the tree draws before the name, *growth* by how
-# many bytes its memory grew since the oldest sample.
+# many bytes its memory grew since the oldest sample, and *weight* what the
+# table is sorted by.
 pub struct Line
   getter row : ProcessRow
-  # Its processes, where there are several.
+  # Its processes, where there are several: those of a program, or of a
+  # branch that is folded, which begin with the one that started the others.
   @several : Array(ProcessRow)?
   getter branch : String
   getter growth : Int64
+  getter weight : Float64
 
-  def initialize(@row : ProcessRow, @several : Array(ProcessRow)? = nil, @branch : String = "", @growth : Int64 = 0_i64)
+  def initialize(@row : ProcessRow, @several : Array(ProcessRow)? = nil, @branch : String = "", @growth : Int64 = 0_i64, @weight : Float64 = 0.0)
   end
 
   def members : Array(ProcessRow)
@@ -90,6 +94,15 @@ pub struct Line
     several = @several
     several.is_a?(Array(ProcessRow)) ? several.size : 1
   end
+end
+
+# How *rows* are spoken of, the last *young* of which the others started:
+# "a.exe (12)", "all 3 processes of a.exe", "a.exe (12) and the 4 it started".
+pub def called(rows : Array(ProcessRow), young : Int32) : String
+  first = rows[0]
+  old = rows.size - young
+  text = old == 1 ? "#{first.name} (#{first.pid})" : "all #{old} processes of #{first.name}"
+  young == 0 ? text : "#{text} and the #{young} #{old == 1 ? "it" : "they"} started"
 end
 
 # A column's heading on the screen, from one column to before another.
@@ -133,6 +146,8 @@ end
 
 pub class State
   getter cpu_name : String
+  # The pid of wtop.
+  @own : UInt64
   # The table's lines, sorted and filtered.
   getter lines : Array(Line)
   getter sort : SortKey
@@ -152,14 +167,16 @@ pub class State
   getter reviewing : Bool
   getter event_offset : Int32
   @event_page : Int32
-  # The processes the person is asked about, as they were then, and whether
-  # it is about suspending them or ending them.
+  # The processes the person is asked about, as they were then, how many of
+  # them, the last ones, the others started, and whether it is about
+  # suspending them or ending them.
   getter doomed : Array(ProcessRow)
+  getter young : Int32
   getter suspending : Bool
   # What came of it, until the next key.
   getter notice : String
-  @confirmed : Array(ProcessRow)
-  @halted : {Array(ProcessRow), Bool}?
+  @confirmed : {Array(ProcessRow), Int32}?
+  @halted : {Array(ProcessRow), Int32, Bool}?
   @shifted : {Array(ProcessRow), Bool}?
   @interval : Int32
   @place : Place
@@ -190,8 +207,11 @@ pub class State
   @held_at : UInt64
   getter held_problem : String
   @hidden : Array(Part)
+  # The processes whose branch of the tree is folded: when each started, by
+  # its pid.
+  @folded : Hash(UInt64, UInt64)
 
-  def initialize(snapshot : Snapshot, @cpu_name : String)
+  def initialize(snapshot : Snapshot, @cpu_name : String, @own : UInt64 = 0_u64)
     @lines = [] of Line
     @sort = SortKey::Cpu
     @ascending = false
@@ -207,10 +227,11 @@ pub class State
     @event_offset = 0
     @event_page = 1
     @doomed = [] of ProcessRow
+    @young = 0
     @suspending = false
     @halted = nil
     @notice = ""
-    @confirmed = [] of ProcessRow
+    @confirmed = nil
     @shifted = nil
     @interval = 2
     @place = Place.new(1, 1, 1, [] of Heading)
@@ -233,6 +254,7 @@ pub class State
     @held_at = 0_u64
     @held_problem = ""
     @hidden = [] of Part
+    @folded = Hash(UInt64, UInt64).new
     arrange
   end
 
@@ -527,11 +549,11 @@ pub class State
     snapshot.processes.any? { |row| row.counted? }
   end
 
-  # Whether wtop, process *own*, would stop with this one: it is what wtop
-  # was started from, or a terminal.
-  def carries?(row : ProcessRow, own : UInt64) : Bool
+  # Whether wtop would stop with this one: it is what wtop was started from,
+  # or a terminal.
+  def carries?(row : ProcessRow) : Bool
     return true if TERMINALS.includes?(row.name.downcase)
-    child = @past.last.processes.find { |other| other.pid == own }
+    child = @past.last.processes.find { |other| other.pid == @own }
     while child.is_a?(ProcessRow)
       young = child
       child = @past.last.processes.find { |other| other.pid == young.parent && older?(other, young) }
@@ -540,15 +562,16 @@ pub class State
     false
   end
 
-  # The processes to end, once, after the person said yes.
-  def take_confirmed : Array(ProcessRow)
-    rows = @confirmed
-    @confirmed = [] of ProcessRow
-    rows
+  # The processes to end, once, after the person said yes, and how many of
+  # them the others started.
+  def take_confirmed : {Array(ProcessRow), Int32}?
+    confirmed = @confirmed
+    @confirmed = nil
+    confirmed
   end
 
-  # The processes to suspend, or to let go on, once.
-  def take_halted : {Array(ProcessRow), Bool}?
+  # The same of those to suspend, or to let go on.
+  def take_halted : {Array(ProcessRow), Int32, Bool}?
     halted = @halted
     @halted = nil
     halted
@@ -612,9 +635,9 @@ pub class State
       return true if key.is_mouse?
       if key.kind == KeyKind::Char && key.text.downcase == "y"
         if @suspending
-          @halted = {@doomed, true}
+          @halted = {@doomed, @young, true}
         else
-          @confirmed = @doomed
+          @confirmed = {@doomed, @young}
         end
       end
       @doomed = [] of ProcessRow
@@ -681,7 +704,8 @@ pub class State
     when "g"      then group_by(Grouping::Program)
     when "e"      then group_by(Grouping::Tree)
     when "f", "/" then @editing = true
-    when "x"      then ask
+    when "x"      then ask(false)
+    when "X"      then ask(true)
     when "s"      then halt
     when "a"
       @reviewing = !@reviewing
@@ -718,7 +742,8 @@ pub class State
     when KeyKind::Left     then sort_by(-1)
     when KeyKind::Right    then sort_by(1)
     when KeyKind::Home     then top
-    when KeyKind::Delete   then ask
+    when KeyKind::Delete   then ask(false)
+    when KeyKind::Tab      then fold
     when KeyKind::Enter    then @detailing = !@detailing
     when KeyKind::Space    then look(paused ? nil : @past.newest)
     when KeyKind::Escape   then leave
@@ -820,11 +845,34 @@ pub class State
     sample.cpu
   end
 
-  private def ask : Nil
+  # Asks whether to end what is under the cursor, with what that started if
+  # *whole*.
+  private def ask(whole : Bool) : Nil
     line = current
-    @doomed = line.members if line.is_a?(Line)
+    return unless line.is_a?(Line)
+    rows = line.members
+    young = folded?(line) ? rows.size - 1 : 0
+    # As of now: what is on the screen may be long ago.
+    started = whole ? offspring(rows, @past.last.processes) : [] of ProcessRow
+    young += started.size
+    # A list of its own, not the line's.
+    rows = rows + started
+    return if spared?(rows, young)
+    @doomed = rows
+    @young = young
     @suspending = false
     nil
+  end
+
+  # wtop cannot see to the others once it is itself ended or suspended.
+  private def spared?(rows : Array(ProcessRow), young : Int32) : Bool
+    return false if young == 0 || !rows.any? { |row| row.pid == @own }
+    @notice = "wtop is one of the processes #{rows[0].name} started, so they are not taken together"
+    true
+  end
+
+  private def folded?(line : Line) : Bool
+    @grouping == Grouping::Tree && line.count > 1
   end
 
   # Suspends after asking, and lets go on without. One suspended twice would
@@ -832,13 +880,39 @@ pub class State
   private def halt : Nil
     line = current
     return unless line.is_a?(Line)
+    young = folded?(line) ? line.count - 1 : 0
     if line.row.suspended
-      @halted = {line.members, false}
+      @halted = {line.members, young, false}
     else
-      @doomed = line.members.reject { |row| row.suspended }
+      rows = line.members.reject { |row| row.suspended }
+      return if spared?(rows, young)
+      @doomed = rows
+      @young = young > rows.size - 1 ? rows.size - 1 : young
       @suspending = true
     end
     nil
+  end
+
+  # Folds the branch under the cursor, or unfolds it. A process that started
+  # nothing goes into the branch it is on.
+  private def fold : Nil
+    line = current
+    return unless line.is_a?(Line)
+    if @grouping != Grouping::Tree || !@filter.empty?
+      @notice = "Tab folds a branch of the process tree, which e shows"
+      return
+    end
+    row = line.row
+    if folded?(line)
+      @folded.delete(row.pid)
+    else
+      rows = snapshot.processes
+      stem = offspring([row], rows).empty? ? rows.find { |other| other.pid == row.parent && older?(other, row) } : row
+      return unless stem.is_a?(ProcessRow)
+      @folded[stem.pid] = stem.started
+      @followed = stem
+    end
+    arrange
   end
 
   private def dress : Nil
@@ -972,7 +1046,8 @@ pub class State
   end
 
   private def line_of(row : ProcessRow) : Line
-    Line.new(row, nil, "", grown(row.memory, @past.first_memory(row)))
+    growth = grown(row.memory, @past.first_memory(row))
+    Line.new(row, nil, "", growth, measure(row, growth))
   end
 
   private def grown(now : UInt64, before : UInt64) : Int64
@@ -997,7 +1072,8 @@ pub class State
       mine.sort_in_place { |a, b| b.memory > a.memory ? 1 : (b.memory < a.memory ? -1 : 0) } if mine.size > 1
       row = mine.size == 1 ? mine[0] : sum(mine)
       # What a program started since then has is growth too.
-      Line.new(row, mine.size == 1 ? nil : mine, "", grown(row.memory, before[name]? || 0_u64))
+      growth = grown(row.memory, before[name]? || 0_u64)
+      Line.new(row, mine.size == 1 ? nil : mine, "", growth, measure(row, growth))
     end
     order(lines)
     lines
@@ -1038,9 +1114,10 @@ pub class State
   end
 
   # Each process under the one that started it, siblings in the table's
-  # order. A parent that ended may have left its pid to a younger process,
-  # which is nobody's parent here; a parent is always the older one, so
-  # there is no going round.
+  # order, by what all of their branch has: a busy process is found under a
+  # quiet one. A parent that ended may have left its pid to a younger
+  # process, which is nobody's parent here; a parent is always the older one,
+  # so there is no going round.
   private def tree(rows : Array(ProcessRow)) : Array(Line)
     known = Hash(UInt64, ProcessRow).new
     rows.each { |row| known[row.pid] = row }
@@ -1060,29 +1137,62 @@ pub class State
         roots << line
       end
     end
-    order(roots)
-    lines = [] of Line
-    roots.each do |line|
-      lines << line
-      grow(lines, children, line.row.pid, "")
+    if @sort != SortKey::Pid && @sort != SortKey::Name
+      roots.each_with_index { |line, i| roots[i] = weigh(children, line) }
     end
+    order(roots)
+    lines = Array(Line).new(rows.size)
+    roots.each { |line| grow(lines, children, line, "", "") }
     lines
   end
 
-  private def older?(parent : ProcessRow, child : ProcessRow) : Bool
-    parent.started < child.started || (parent.started == child.started && parent.pid < child.pid)
+  # The line with the weight of its whole branch, after doing the same to
+  # those below it.
+  private def weigh(children : Hash(UInt64, Array(Line)), line : Line) : Line
+    mine = children[line.row.pid]?
+    return line unless mine.is_a?(Array(Line))
+    weight = line.weight
+    mine.each_with_index do |child, i|
+      child = weigh(children, child)
+      mine[i] = child
+      # What is not known of a process is less than nothing.
+      weight += child.weight if child.weight > 0.0 || @sort == SortKey::Growth
+    end
+    Line.new(line.row, nil, "", line.growth, weight)
   end
 
-  private def grow(lines : Array(Line), children : Hash(UInt64, Array(Line)), pid : UInt64, trunk : String) : Nil
-    mine = children[pid]?
-    return unless mine.is_a?(Array(Line))
-    order(mine)
-    mine.each_with_index do |line, i|
-      last = i == mine.size - 1
-      lines << Line.new(line.row, nil, trunk + (last ? "└ " : "├ "), line.growth)
-      grow(lines, children, line.row.pid, trunk + (last ? "  " : "│ "))
+  # Adds the line, and those below it unless they are folded into it.
+  private def grow(lines : Array(Line), children : Hash(UInt64, Array(Line)), line : Line, branch : String, trunk : String) : Nil
+    row = line.row
+    mine = children[row.pid]?
+    if !mine.is_a?(Array(Line))
+      lines << Line.new(row, nil, branch, line.growth)
+    elsif @folded[row.pid]? == row.started
+      rows = [row]
+      growth = line.growth + gather(children, row.pid, rows)
+      lines << Line.new(sum(rows).with(row.suspended), rows, branch, growth)
+    else
+      lines << Line.new(row, nil, branch, line.growth)
+      order(mine)
+      mine.each_with_index do |child, i|
+        last = i == mine.size - 1
+        grow(lines, children, child, trunk + (last ? "└ " : "├ "), trunk + (last ? "  " : "│ "))
+      end
     end
     nil
+  end
+
+  # Adds what process *pid* started to *rows*, and what that started, and
+  # answers by how much their memory grew.
+  private def gather(children : Hash(UInt64, Array(Line)), pid : UInt64, rows : Array(ProcessRow)) : Int64
+    growth = 0_i64
+    mine = children[pid]?
+    return growth unless mine.is_a?(Array(Line))
+    mine.each do |line|
+      rows << line.row
+      growth += line.growth + gather(children, line.row.pid, rows)
+    end
+    growth
   end
 
   private def order(lines : Array(Line)) : Nil
@@ -1095,12 +1205,8 @@ pub class State
       sorted = places.map { |i| lines[i] }
       sorted.each_with_index { |line, i| lines[i] = line }
     else
-      lines.sort_in_place do |a, b|
-        left = measure(a)
-        right = measure(b)
-        # Equal lines keep one order between samples.
-        left == right ? by_pid(a, b) : (left < right ? -sign : sign)
-      end
+      # Equal lines keep one order between samples.
+      lines.sort_in_place { |a, b| a.weight == b.weight ? by_pid(a, b) : (a.weight < b.weight ? -sign : sign) }
     end
     nil
   end
@@ -1109,13 +1215,12 @@ pub class State
     a.row.pid < b.row.pid ? -1 : (a.row.pid > b.row.pid ? 1 : 0)
   end
 
-  private def measure(line : Line) : Float64
-    row = line.row
+  private def measure(row : ProcessRow, growth : Int64) : Float64
     case @sort
     in SortKey::Pid     then row.pid.to_f64
     in SortKey::Threads then row.threads.to_f64
     in SortKey::Memory  then row.memory.to_f64
-    in SortKey::Growth  then line.growth.to_f64
+    in SortKey::Growth  then growth.to_f64
     in SortKey::Io      then row.io
     in SortKey::Net     then row.traffic
     in SortKey::Gpu     then row.gpu

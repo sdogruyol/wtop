@@ -45,9 +45,10 @@ Delete `%LOCALAPPDATA%\Programs\wtop` and `%APPDATA%\wtop`, and take the first o
 - 🏷️ **Know your `svchost.exe`.** Each is shown with the services it runs, and found by them.
 - 🎮 **Every GPU.** AMD, Intel and NVIDIA, integrated or on a card, one or several.
 - 📦 **One line per program.** 26 `svchost.exe` become one, with their sum.
-- 🌳 **The process tree,** and the details of any process: path, command line, user, connections.
+- 🌳 **The process tree,** with branches to fold.
+- 🔍 **The details of any process:** path, command line, user, services, connections.
 - ⚡ **Catch what comes and goes.** A list of what started and ended, when, and by whom.
-- 🎯 **Act on it.** End a process or a whole program, suspend it for a while, or change its priority.
+- 🎯 **Act on it.** End a process, or all it started. Suspend it for a while, or change its priority.
 - 🎨 **Six themes,** and the mouse works too.
 
 ### What was that spike?
@@ -100,7 +101,7 @@ Press `?` in wtop to see them all. These are enough to start:
 | `b`, or a click on the graph | go back to the busiest moment, or to any peak |
 | `w` | sort by who uses the network most |
 | `a` | what started and ended |
-| `x` | end the process, after asking |
+| `x` / `X` | end the process / and all it started, after asking |
 | `q` | quit |
 
 <details>
@@ -118,7 +119,7 @@ Press `?` in wtop to see them all. These are enough to start:
 | `Enter` | details: path, command line, services, user, parent, ports, connections, traffic, GPU memory, CPU graph |
 | `f` or `/` | filter by name, service or pid, by open port as `:8080`, or by a file in use as `C:\file`; `Enter` keeps it, `Esc` clears it |
 | `g` | one line for each program |
-| `e` | the processes as a tree |
+| `e` | the processes as a tree; `Tab` folds a branch, or opens it |
 | **Travel in time** | |
 | a click on the graph | what made that peak |
 | `b` | the busiest moment: of memory or the GPU when sorted by it, of the CPU otherwise |
@@ -128,6 +129,7 @@ Press `?` in wtop to see them all. These are enough to start:
 | `a` | what started and ended, instead of the table; `a` or `Esc` goes back |
 | **Act** | |
 | `x` or `Delete` | end the process, or all of the program, after asking; unsaved work is lost |
+| `X` | end the process and all it started, after asking |
 | `s` | suspend the process, or all of the program, after asking; `s` again lets it go on |
 | `<` `>` | lower or raise the priority of the process, or of all of the program |
 | **wtop itself** | |
@@ -158,6 +160,7 @@ Two readings depend on your hardware:
 
 - Of the last 300 samples every one is kept, and of the rest of the hour the busiest of every ten
   seconds. There, changes too small to matter are left out, such as less than 1 MB of memory.
+- `X` goes by who started whom. If one in between has already ended, those it started are not found.
 - I/O is everything a process reads and writes: disks, network and pipes.
 - Net is what a process receives and sends through its sockets, to other programs on the same machine
   too. Windows counts it from Windows 11 24H2 on; before that there is no such column. A `?` is a process
@@ -213,6 +216,7 @@ iyi test
 | `wtop/monitor.iyi` | sorting, grouping, history, cursor, keys |
 | `wtop/past.iyi` | the last hour, kept as what changed |
 | `wtop/track.iyi` | the few numbers of every sample the graphs are drawn from |
+| `wtop/family.iyi` | who started whom |
 | `wtop/view.iyi` | the frame |
 | `wtop/drawing.iyi` | braille graphs, meters, panels |
 | `wtop/display.iyi` | writes the cells that changed since the last frame |
