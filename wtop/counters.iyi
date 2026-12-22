@@ -8,6 +8,7 @@ import std/int
 import std/float
 import std/text
 import wtop/adapters::{Adapter, AdapterList, INTEL, Sensors}
+import wtop/room::{Room}
 import wtop/wide::{narrow_until_zero, wide}
 
 @[Link("advapi32")]
@@ -184,8 +185,9 @@ pub class CounterSet
   @clock_base : Pointer(Void)
   @energy : Pointer(Void)
   @energy_base : Pointer(Void)
-  @answer : Pointer(UInt8)
-  @capacity : UInt32
+  # An answer, during a reading, and how long one may be.
+  @answer : Room
+  @longest : UInt32
   # When the last answer was given, in 100 ns units.
   @time : UInt64
   # How long each engine had run at the last reading, by instance, and when
@@ -219,8 +221,8 @@ pub class CounterSet
     @clock_base = counter(PROCESSORS, 25, "_Total")
     @energy = counter(METERS, 3) # Power
     @energy_base = counter(METERS, 4)
-    @capacity = 1_u32 << 17
-    @answer = Pointer(UInt8).malloc(@capacity.to_u64)
+    @answer = Room.new
+    @longest = 1_u32 << 17
     @time = 0_u64
     @ran = Hash(UInt32, UInt64).new
     @ran_at = 0_u64
@@ -236,6 +238,7 @@ pub class CounterSet
 
   # Takes a reading. A counter that is a rate needs two before it answers.
   def read : Nil
+    defer @answer.give_back
     clocked = sums(@clock, @clock_base)
     speeds = averages(@clocked, clocked)
     @clocked = clocked
@@ -348,35 +351,32 @@ pub class CounterSet
   # Asks for a counter, and gives each instance's number, name and value. The
   # name lies in the answer, and is gone with the next.
   private def ask(counter : Pointer(Void), & : UInt32, Pointer(UInt16), UInt64 -> Nil) : Nil
-    @answer.as(Pointer(UInt32))[1] = 0_u32
     return if counter.address == 0_u64
     needed = 0_u32
-    status = NOT_ENOUGH_MEMORY
     4.times do
-      status = LibWtopCounters.PerfQueryCounterData(counter, @answer.as(Void*), @capacity, pointerof(needed))
-      break if status != NOT_ENOUGH_MEMORY
-      @capacity = needed + (1_u32 << 14)
-      @answer = Pointer(UInt8).malloc(@capacity.to_u64)
+      return unless @answer.size >= @longest || @answer.take(@longest)
+      status = LibWtopCounters.PerfQueryCounterData(counter, @answer.data.as(Void*), @answer.size, pointerof(needed))
+      if status == 0_u32
+        @time = @answer.data.as(Pointer(UInt64))[2]
+        each_value { |id, name, value| yield id, name, value }
+      end
+      return if status != NOT_ENOUGH_MEMORY
+      @longest = needed + (1_u32 << 14)
     end
-    if status != 0_u32
-      @answer.as(Pointer(UInt32))[1] = 0_u32
-      return
-    end
-    @time = @answer.as(Pointer(UInt64))[2]
-    each_value { |id, name, value| yield id, name, value }
+    nil
   end
 
   # Goes through the last answer: PERF_DATA_HEADER, PERF_COUNTER_HEADER and,
   # for each instance, its header with the name and its data.
   private def each_value(& : UInt32, Pointer(UInt16), UInt64 -> Nil) : Nil
-    return if @answer.as(Pointer(UInt32))[1] == 0_u32
-    head = (@answer + 48).as(Pointer(UInt32))
+    answer = @answer.data
+    head = (answer + 48).as(Pointer(UInt32))
     return if head[0] != 0_u32
     if head[1] == SINGLE_COUNTER
-      yield 0_u32, Pointer(UInt16).new(0_u64), value_at(@answer + 64)
+      yield 0_u32, Pointer(UInt16).new(0_u64), value_at(answer + 64)
     elsif head[1] == MULTIPLE_INSTANCES
-      count = (@answer + 64).as(Pointer(UInt32))[1]
-      item = @answer + 72
+      count = (answer + 64).as(Pointer(UInt32))[1]
+      item = answer + 72
       count.to_i32.times do
         size = item.as(Pointer(UInt32))[0].to_i32
         id = item.as(Pointer(UInt32))[1]

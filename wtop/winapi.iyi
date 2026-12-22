@@ -4,6 +4,7 @@
 module wtop/winapi
 
 import std/int
+import wtop/room::{Room}
 import wtop/wide::{narrow, narrow_until_zero, wide}
 
 @[Link("ntdll")]
@@ -139,18 +140,20 @@ impl Error for NativeError
   end
 end
 
-PROCESS_INFORMATION    =                  5_u32
-NETWORK_COUNTERS       =                114_u32
-PROCESSOR_PERFORMANCE  =                  8_u32
-MEMORY_LISTS           =                 80_u32
-STATUS_LENGTH_MISMATCH =            -1073741820
-CORE_RECORD            =                     48
-PROCESS_RECORD         =                    256
-THREAD_RECORD          =                     80
-MEMORY_STATUS          =                     64
-PAGE                   =               4096_u64
-HKEY_LOCAL_MACHINE     = 0xFFFFFFFF80000002_u64
-ANY_TYPE               =             0xFFFF_u32
+PROCESS_INFORMATION    =       5_u32
+NETWORK_COUNTERS       =     114_u32
+PROCESSOR_PERFORMANCE  =       8_u32
+MEMORY_LISTS           =      80_u32
+STATUS_LENGTH_MISMATCH = -1073741820
+CORE_RECORD            =          48
+# How many there are in a group at most.
+CORES              =                     64
+PROCESS_RECORD     =                    256
+THREAD_RECORD      =                     80
+MEMORY_STATUS      =                     64
+PAGE               =               4096_u64
+HKEY_LOCAL_MACHINE = 0xFFFFFFFF80000002_u64
+ANY_TYPE           =             0xFFFF_u32
 
 # Why a process was not ended or suspended, or its priority not changed.
 pub struct EndError
@@ -320,11 +323,10 @@ class Known
   end
 end
 
-# The reader keeps its buffer between samples; the process list is a
-# megabyte, with a line for every thread, and is asked for every time.
 pub class Native
-  @buffer : Pointer(UInt8)
-  @capacity : Int32
+  # The list of processes, while it is read, and how long the next may be.
+  @list : Room
+  @longest : UInt32
   # The processes of the last reading, by pid, and how many there have been.
   @known : Hash(UInt64, Known)
   @readings : UInt64
@@ -333,13 +335,15 @@ pub class Native
   @counts : Bool
   # What the smaller answers are written to.
   @small : Pointer(UInt64)
+  @cores : Pointer(UInt8)
 
   def initialize
-    @capacity = 1 << 20
-    @buffer = Pointer(UInt8).malloc(@capacity.to_u64)
+    @list = Room.new
+    @longest = 1_u32 << 20
     @known = Hash(UInt64, Known).new
     @readings = 0_u64
     @small = Pointer(UInt64).malloc(32_u64)
+    @cores = Pointer(UInt8).malloc((CORES * CORE_RECORD).to_u64)
     @traffic = Pointer(UInt64).malloc(2_u64)
     @counts = false
     # This process by the handle every process has of itself.
@@ -348,12 +352,13 @@ pub class Native
 
   # Every process but the idle one, which is the absence of work.
   def processes : Array(RawProcess) | NativeError
-    length = query(PROCESS_INFORMATION)!
+    defer @list.give_back
+    length = list_processes!
     list = Array(RawProcess).new(@known.size + 32)
     @readings += 1_u64
     offset = 0
     while offset + PROCESS_RECORD <= length
-      record = @buffer + offset
+      record = @list.data + offset
       pid = word(record, 80)
       if pid != 0_u64
         started = word(record, 32)
@@ -431,11 +436,14 @@ pub class Native
   # Every logical processor. Windows has them in groups of 64 at most, and
   # answers for one group at a time.
   def cores : Array(CoreTimes) | NativeError
-    list = Array(CoreTimes).new(64)
-    LibWtopKernel.GetActiveProcessorGroupCount.to_i32.times do |group|
-      length = query(PROCESSOR_PERFORMANCE, CORE_RECORD, group)!
-      (length // CORE_RECORD).times do |i|
-        record = @buffer + i * CORE_RECORD
+    list = Array(CoreTimes).new(CORES)
+    LibWtopKernel.GetActiveProcessorGroupCount.to_i32.times do |index|
+      group = index.to_u16
+      length = 0_u32
+      status = LibWtopNt.NtQuerySystemInformationEx(PROCESSOR_PERFORMANCE, pointerof(group).as(Void*), 2_u32, @cores.as(Void*), (CORES * CORE_RECORD).to_u32, pointerof(length))
+      return NativeError.new("NtQuerySystemInformationEx", status) if status < 0
+      (length.to_i32 // CORE_RECORD).times do |i|
+        record = @cores + i * CORE_RECORD
         # The kernel time counts the idle time in it.
         list << CoreTimes.new(word(record, 0), word(record, 8) + word(record, 16))
       end
@@ -513,24 +521,16 @@ pub class Native
       ANY_TYPE, Pointer(UInt32).new(0_u64), data, size)
   end
 
-  # Fills the buffer, growing it until the answer fits, and answers how many
-  # bytes of it are the answer's. The processors' class refuses a length
-  # that is not a whole number of its records, and is asked about a *group*.
-  private def query(kind : UInt32, record : Int32 = 1, group : Int32 = -1) : Int32 | NativeError
+  # Has Windows write the list of processes, and answers how many bytes it is.
+  private def list_processes : Int32 | NativeError
     needed = 0_u32
-    number = (group < 0 ? 0 : group).to_u16
     8.times do
-      length = (@capacity - @capacity % record).to_u32
-      status = if group < 0
-                 LibWtopNt.NtQuerySystemInformation(kind, @buffer.as(Void*), length, pointerof(needed))
-               else
-                 LibWtopNt.NtQuerySystemInformationEx(kind, pointerof(number).as(Void*), 2_u32, @buffer.as(Void*), length, pointerof(needed))
-               end
+      return NativeError.new("VirtualAlloc", LibWtopKernel.GetLastError) unless @list.take(@longest)
+      status = LibWtopNt.NtQuerySystemInformation(PROCESS_INFORMATION, @list.data.as(Void*), @list.size, pointerof(needed))
+      # Some may start until it is asked again.
+      @longest = needed + (1_u32 << 16)
       return needed.to_i32 if status >= 0
       return NativeError.new("NtQuerySystemInformation", status) if status != STATUS_LENGTH_MISMATCH
-      # Processes start between the two calls, so more than was asked for.
-      @capacity = needed.to_i32 + (1 << 18)
-      @buffer = Pointer(UInt8).malloc(@capacity.to_u64)
     end
     NativeError.new("NtQuerySystemInformation", STATUS_LENGTH_MISMATCH)
   end

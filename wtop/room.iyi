@@ -1,0 +1,45 @@
+# Room for the longest of Windows's answers, for as long as it takes to read
+# them: the list of processes is a megabyte, with a line for every thread, and
+# read within milliseconds.
+
+@[Unsafe("asks Windows for memory and gives it back")]
+module wtop/room
+
+import std/int
+
+@[Link("kernel32")]
+lib ::LibWtopRoom
+  fun VirtualAlloc(address : Void*, size : UInt64, kind : Int32, protection : Int32) : Void*
+  fun VirtualFree(address : Void*, size : UInt64, kind : Int32) : Int32
+end
+
+RESERVE_AND_COMMIT = 0x3000
+READ_AND_WRITE     =      4
+RELEASE            = 0x8000
+
+pub class Room
+  # Where it is, null while there is none.
+  getter data : Pointer(UInt8)
+  getter size : UInt32
+
+  def initialize
+    @data = Pointer(UInt8).new(0_u64)
+    @size = 0_u32
+  end
+
+  # Makes it *size* bytes, all of them 0, and answers whether Windows gave
+  # them.
+  def take(size : UInt32) : Bool
+    give_back
+    @data = LibWtopRoom.VirtualAlloc(Pointer(Void).new(0_u64), size.to_u64, RESERVE_AND_COMMIT, READ_AND_WRITE).as(Pointer(UInt8))
+    @size = @data.address == 0_u64 ? 0_u32 : size
+    @size > 0_u32
+  end
+
+  def give_back : Nil
+    LibWtopRoom.VirtualFree(@data.as(Void*), 0_u64, RELEASE) if @data.address != 0_u64
+    @data = Pointer(UInt8).new(0_u64)
+    @size = 0_u32
+    nil
+  end
+end
