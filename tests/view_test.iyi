@@ -8,7 +8,7 @@ import wtop/services::{Service}
 import wtop/sockets::{Socket}
 import wtop/view::{frame, short_name}
 import wtop/width::{width_of}
-import wtop/winapi::{MemoryInfo}
+import wtop/winapi::{Battery, MemoryInfo}
 
 GIB = 1_u64 << 30
 
@@ -36,7 +36,7 @@ def machine(cores : Int32, disks : Int32, gpus : Int32) : Snapshot
     time: 0_u64, uptime: 9_999_999_u64, cpu: 100.0, mhz: 5800, cores: loads,
     memory: MemoryInfo.new(GIB * 1024_u64, 0_u64, GIB * 1000_u64, GIB * 1000_u64, GIB * 1000_u64), processes: rows,
     disks: drives, network: NetworkRow.new("An adapter with quite a long name", 9.9e14, 9.9e14),
-    gpus: cards, temperature: gpus > 0 ? 100 : 0, watts: gpus > 0 ? 253 : 0
+    gpus: cards, temperature: gpus > 0 ? 100 : 0, watts: gpus > 0 ? 253 : 0, battery: gpus > 0 ? Battery.new(100, false, 359_999) : nil
   )
 end
 

@@ -35,6 +35,7 @@ lib ::LibWtopKernel
 
   fun K32GetPerformanceInfo(info : PerformanceInfo*, size : UInt32) : Int32
   fun GetTickCount64 : UInt64
+  fun GetSystemPowerStatus(status : UInt8*) : Int32
   fun OpenProcess(access : UInt32, inherit : Int32, pid : UInt32) : Void*
   fun GetProcessTimes(process : Void*, created : UInt64*, exited : UInt64*, kernel : UInt64*, user : UInt64*) : Int32
   fun IsProcessCritical(process : Void*, critical : Int32*) : Int32
@@ -118,6 +119,16 @@ pub struct MemoryInfo
 end
 
 # A call Windows refused, by name and by the status it answered.
+# *seconds* is how long it lasts, 0 if that is not known.
+pub struct Battery
+  getter percent : Int32
+  getter plugged : Bool
+  getter seconds : Int32
+
+  def initialize(@percent : Int32, @plugged : Bool, @seconds : Int32)
+  end
+end
+
 pub struct NativeError
   getter call : String
   getter status : Int32
@@ -356,6 +367,16 @@ pub class Native
       commit: info.commit_total * page,
       commit_limit: info.commit_limit * page
     )
+  end
+
+  # Nil where there is none.
+  def battery : Battery?
+    status = Pointer(UInt8).malloc(12_u64)
+    return nil if LibWtopKernel.GetSystemPowerStatus(status) == 0
+    # 128 is no battery and 255 not known, as is 255 for the percentage.
+    return nil if status[1] >= 128_u8 || status[2] > 100_u8
+    seconds = (status + 4).as(Pointer(UInt32)).value
+    Battery.new(status[2].to_i32, status[0] == 1_u8, seconds == 0xFFFFFFFF_u32 ? 0 : seconds.to_i32)
   end
 
   def uptime_seconds : UInt64

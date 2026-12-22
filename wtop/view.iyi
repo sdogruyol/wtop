@@ -13,6 +13,7 @@ import wtop/monitor::{Grouping, Heading, Line, Part, Place, State, SortKey}
 import wtop/sampling::{DiskRow, ProcessRow, Snapshot}
 import wtop/themes::{THEMES}
 import wtop/width::{cut, fit, plain, right, width_of}
+import wtop/winapi::{Battery}
 import itui/src/tui::{Color}
 
 pub MIN_COLUMNS = 50
@@ -149,8 +150,18 @@ def cpu_panel(state : State, width : Int32, height : Int32) : Array(String)
     left = i == 0 ? spread(total, paint(rest, Palette.dim), room) : plot[i - 1]
     lines << left + (side == 0 ? "" : " " + cores[i])
   end
-  note = state.paused ? "#{state.seconds_ago} s ago" : "up #{uptime_text(snapshot.uptime)} ─ #{state.interval} ms"
+  note = "up #{uptime_text(snapshot.uptime)} ─ #{state.interval} ms"
+  battery = snapshot.battery
+  note = "#{battery_text(battery)} ─ #{note}" if battery.is_a?(Battery)
+  note = "#{state.seconds_ago} s ago" if state.paused
   panel(state.cpu_name.strip, note, lines, width, height, state.paused ? Palette.warning : Palette.cpu)
+end
+
+# "battery 84% 3:12 left"
+pub def battery_text(battery : Battery) : String
+  text = "battery #{battery.percent}%"
+  return battery.percent == 100 ? text : text + " charging" if battery.plugged
+  battery.seconds > 0 ? text + sprintf(" %d:%02d left", battery.seconds // 3600, battery.seconds // 60 % 60) : text
 end
 
 # The load, and of the speed, the temperature and the power what is known and

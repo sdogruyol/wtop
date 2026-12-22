@@ -4,10 +4,10 @@ import itui/src/tui::{Ansi, KeyEvent}
 import wtop/counters::{GpuInfo}
 import wtop/monitor::{Grouping, Heading, Place, State, SortKey}
 import wtop/sampling::{DiskRow, NetworkRow, Snapshot, ProcessRow}
-import wtop/view::{frame, rate_text, size_text, uptime_text}
+import wtop/view::{battery_text, frame, rate_text, size_text, uptime_text}
 import wtop/services::{Service}
 import wtop/sockets::{Socket}
-import wtop/winapi::{MemoryInfo, ProcessDetails}
+import wtop/winapi::{Battery, MemoryInfo, ProcessDetails}
 
 GIB    = 1_u64 << 30
 SECOND = 10_000_000_u64
@@ -481,4 +481,11 @@ test "1 to 5 hide a panel and show it again" do
   assert Ansi.strip(frame(s, 120, 40)[0]).starts_with?("╭─ processes")
   type(s, " ")
   assert Ansi.strip(frame(s, 120, 40)[0]).includes?("0 s ago")
+end
+
+test "a battery tells how long it lasts" do
+  assert_eq "battery 84% 3:05 left", battery_text(Battery.new(84, false, 11_100))
+  assert_eq "battery 84%", battery_text(Battery.new(84, false, 0))
+  assert_eq "battery 84% charging", battery_text(Battery.new(84, true, 0))
+  assert_eq "battery 100%", battery_text(Battery.new(100, true, 0))
 end
