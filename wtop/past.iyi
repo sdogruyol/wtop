@@ -1,0 +1,218 @@
+# The samples one can go back to. A sample is some hundreds of processes, of
+# which most did nothing since the one before, so each process has a log of
+# its own with an entry only for the samples in which it changed.
+module wtop/past
+
+import std/int
+import std/float
+import wtop/sampling::{ProcessRow, Snapshot}
+
+# What a process did from sample *at* on, until the next entry. Kilobytes
+# hold its memory exactly, which comes in pages of four.
+struct Entry
+  getter at : Int32
+  getter cpu : Float32
+  getter io : Float32
+  getter gpu : Float32
+  getter memory : UInt32
+  getter gpu_memory : UInt32
+  getter handles : Int32
+  getter threads : UInt16
+  getter priority : UInt8
+
+  def initialize(@at : Int32, row : ProcessRow)
+    @cpu = row.cpu.to_f32
+    @io = row.io.to_f32
+    @gpu = row.gpu.to_f32
+    @memory = kilobytes(row.memory)
+    @gpu_memory = kilobytes(row.gpu_memory)
+    @handles = row.handles
+    @threads = (row.threads > 65_535 ? 65_535 : row.threads).to_u16
+    @priority = (row.priority & 0xFF).to_u8
+  end
+
+  # Whether nothing happened between the two.
+  def like?(other : Entry) : Bool
+    @cpu == other.cpu && @io == other.io && @gpu == other.gpu && @memory == other.memory && @gpu_memory == other.gpu_memory &&
+      @handles == other.handles && @threads == other.threads && @priority == other.priority
+  end
+end
+
+def kilobytes(bytes : UInt64) : UInt32
+  size = bytes >> 10
+  size > 0xFFFFFFFF_u64 ? 0xFFFFFFFF_u32 : size.to_u32
+end
+
+# One process, from the first kept sample it was in to the last.
+class Log
+  getter pid : UInt64
+  getter started : UInt64
+  getter parent : UInt64
+  getter name : String
+  getter last : Int32
+  @first : Int32
+  @entries : Array(Entry)
+
+  def initialize(row : ProcessRow, at : Int32)
+    @pid = row.pid
+    @started = row.started
+    @parent = row.parent
+    @name = row.name
+    @first = at
+    @last = at
+    @entries = [Entry.new(at, row)]
+  end
+
+  def add(row : ProcessRow, at : Int32) : Nil
+    entry = Entry.new(at, row)
+    @entries << entry unless entry.like?(@entries[@entries.size - 1])
+    @last = at
+  end
+
+  # Drops what only the samples before *oldest* needed.
+  def forget(oldest : Int32) : Nil
+    while @entries.size > 1 && @entries[1].at <= oldest
+      @entries.shift
+    end
+  end
+
+  def there?(at : Int32) : Bool
+    @first <= at && at <= @last
+  end
+
+  def row(at : Int32) : ProcessRow
+    index = @entries.size - 1
+    while index > 0 && @entries[index].at > at
+      index -= 1
+    end
+    entry = @entries[index]
+    ProcessRow.new(
+      pid: @pid, name: @name, threads: entry.threads.to_i32, cpu: entry.cpu.to_f64, memory: entry.memory.to_u64 << 10,
+      started: @started, parent: @parent, io: entry.io.to_f64, gpu: entry.gpu.to_f64, handles: entry.handles,
+      priority: entry.priority.to_i32, gpu_memory: entry.gpu_memory.to_u64 << 10
+    )
+  end
+
+  # Adds the load in each sample from *from* on to *sums*, one for each.
+  def add_loads(sums : Array(Float64), from : Int32) : Nil
+    index = @entries.size - 1
+    at = from + sums.size - 1
+    at = @last if at > @last
+    first = @first > from ? @first : from
+    while at >= first
+      while index > 0 && @entries[index].at > at
+        index -= 1
+      end
+      sums[at - from] += @entries[index].cpu.to_f64
+      at -= 1
+    end
+    nil
+  end
+end
+
+NOBODY = [] of ProcessRow
+
+pub class Past
+  @limit : Int32
+  # The samples without their processes, oldest first. They are numbered as
+  # they come, from 0.
+  @samples : Array(Snapshot)
+  @count : Int32
+  @logs : Array(Log)
+  # The logs of the processes in the last sample, by pid.
+  @running : Hash(UInt64, Log)
+  # The last sample, whole, and the older one last asked for.
+  getter last : Snapshot
+  @recalled : Snapshot
+  @recalled_at : Int32
+
+  def initialize(first : Snapshot, @limit : Int32)
+    @samples = [] of Snapshot
+    @count = 0
+    @logs = [] of Log
+    @running = Hash(UInt64, Log).new
+    @last = first
+    @recalled = first
+    @recalled_at = 0
+    add(first)
+  end
+
+  def size : Int32
+    @samples.size
+  end
+
+  def add(sample : Snapshot) : Nil
+    at = @count
+    @count += 1
+    @last = sample
+    @samples << sample.with(NOBODY)
+    @samples.shift if @samples.size > @limit
+    sample.processes.each do |row|
+      log = @running[row.pid]?
+      if log.is_a?(Log) && log.started == row.started && log.last == at - 1
+        log.add(row, at)
+      else
+        log = Log.new(row, at)
+        @running[row.pid] = log
+        @logs << log
+      end
+    end
+    forget(@count - @samples.size)
+  end
+
+  private def forget(oldest : Int32) : Nil
+    ended = false
+    @logs.each do |log|
+      log.forget(oldest)
+      ended = true if log.last < oldest
+    end
+    return unless ended
+    kept = [] of Log
+    running = Hash(UInt64, Log).new
+    @logs.each do |log|
+      next if log.last < oldest
+      kept << log
+      running[log.pid] = log if log.last == @count - 1
+    end
+    @logs = kept
+    @running = running
+    nil
+  end
+
+  # The sample *back* before the last, as it was.
+  def sample(back : Int32) : Snapshot
+    return @last if back <= 0
+    at = @count - 1 - back
+    if @recalled_at != at || @recalled.processes.empty?
+      rows = [] of ProcessRow
+      @logs.each { |log| rows << log.row(at) if log.there?(at) }
+      @recalled = @samples[@samples.size - 1 - back].with(rows)
+      @recalled_at = at
+    end
+    @recalled
+  end
+
+  # The same without its processes, which costs nothing.
+  def outline(back : Int32) : Snapshot
+    @samples[@samples.size - 1 - back]
+  end
+
+  # The load of process *row*, or of all *programs* of its name, in the
+  # *count* samples up to the one *back* before the last, oldest first.
+  def loads(row : ProcessRow, programs : Bool, back : Int32, count : Int32) : Array(Float64)
+    room = @samples.size - back
+    count = room if count > room
+    sums = Array(Float64).new(count)
+    count.times { sums << 0.0 }
+    return sums if count == 0
+    from = @count - back - count
+    if programs
+      @logs.each { |log| log.add_loads(sums, from) if log.name == row.name }
+      return sums
+    end
+    log = @running[row.pid]?
+    log = @logs.find { |other| other.pid == row.pid && other.started == row.started } unless log.is_a?(Log) && log.started == row.started
+    log.add_loads(sums, from) if log.is_a?(Log)
+    sums
+  end
+end

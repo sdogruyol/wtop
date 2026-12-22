@@ -1,0 +1,97 @@
+module tests/past_test
+
+import std/int
+import std/float
+import wtop/counters::{GpuInfo}
+import wtop/past::{Past}
+import wtop/sampling::{DiskRow, NetworkRow, ProcessRow, Snapshot}
+import wtop/winapi::{MemoryInfo}
+
+def snapshot(rows : Array(ProcessRow), at : Int32) : Snapshot
+  Snapshot.new(
+    time: at.to_u64, uptime: 0_u64, cpu: at.to_f64, mhz: 0, cores: [] of Float64,
+    memory: MemoryInfo.new(0_u64, 0_u64, 0_u64, 0_u64, 0_u64), processes: rows,
+    disks: [] of DiskRow, network: NetworkRow.new("", 0.0, 0.0), gpus: [] of GpuInfo
+  )
+end
+
+def row(pid : Int32, cpu : Float64, started : Int32 = 0, name : String = "p", pages : Int32 = 1) : ProcessRow
+  ProcessRow.new(pid.to_u64, name, pid, cpu, pages.to_u64 * 4096_u64, started.to_u64, parent: 4_u64, io: cpu * 1024.0,
+    gpu: cpu / 2.0, handles: 70_000 + pid, priority: 8, gpu_memory: pages.to_u64 * 8192_u64)
+end
+
+def text(row : ProcessRow) : String
+  "#{row.pid} #{row.name} #{row.threads} #{row.cpu} #{row.memory} #{row.started} #{row.parent} #{row.io} #{row.gpu} #{row.handles} #{row.priority} #{row.gpu_memory}"
+end
+
+def texts(rows : Array(ProcessRow)) : Array(String)
+  list = rows.map { |row| text(row) }
+  list.sort_in_place { |a, b| a == b ? 0 : (a < b ? -1 : 1) }
+  list
+end
+
+class Dice
+  def initialize(@seed : UInt64)
+  end
+
+  def roll(sides : Int32) : Int32
+    @seed = (@seed * 1103515245_u64 + 12345_u64) & 0x7FFFFFFF_u64
+    ((@seed >> 8) % sides.to_u64).to_i32
+  end
+end
+
+# Processes come, go, change or do nothing, and pids are given again; every
+# sample is also kept whole, and the past must tell the same.
+test "the past is what it was" do
+  dice = Dice.new(7_u64)
+  whole = [] of Snapshot
+  rows = [row(4, 0.0)]
+  past = Past.new(snapshot(rows, 0), 25)
+  whole << snapshot(rows, 0)
+  (1..120).each do |at|
+    kept = [] of ProcessRow
+    rows.each do |old|
+      next if dice.roll(12) == 0
+      kept << (dice.roll(3) == 0 ? row(old.pid.to_i32, dice.roll(64).to_f64 / 4.0, old.started.to_i32, old.name, dice.roll(5)) : old)
+    end
+    3.times do
+      pid = 4 + dice.roll(12) * 4
+      kept << row(pid, dice.roll(8).to_f64, at, "p#{dice.roll(3)}") unless kept.any? { |other| other.pid == pid.to_u64 }
+    end
+    rows = kept
+    past.add(snapshot(rows, at))
+    whole << snapshot(rows, at)
+    whole.shift if whole.size > 25
+    assert_eq whole.size, past.size
+    next if at % 10 != 0
+    whole.size.times do |back|
+      then_ = whole[whole.size - 1 - back]
+      assert_eq then_.time, past.outline(back).time
+      assert_eq texts(then_.processes), texts(past.sample(back).processes)
+      next if back % 6 != 0
+      then_.processes.each do |one|
+        [false, true].each do |programs|
+          expected = [] of Float64
+          whole.each_with_index do |sample, i|
+            next if i > whole.size - 1 - back || i < whole.size - back - 9
+            sum = 0.0
+            sample.processes.each { |other| sum += other.cpu if programs ? other.name == one.name : other.same?(one) }
+            expected << sum
+          end
+          assert_eq expected, past.loads(one, programs, back, 9)
+        end
+      end
+    end
+  end
+end
+
+test "a process that ended is there for as long as a sample has it" do
+  past = Past.new(snapshot([row(4, 1.0), row(8, 2.0)], 0), 3)
+  past.add(snapshot([row(4, 1.0)], 1))
+  past.add(snapshot([row(4, 1.0)], 2))
+  assert_eq [2, 1, 1], [past.sample(2).processes.size, past.sample(1).processes.size, past.sample(0).processes.size]
+  assert_eq [2.0, 0.0, 0.0], past.loads(row(8, 0.0), false, 0, 5)
+  past.add(snapshot([row(4, 1.0)], 3))
+  assert_eq 1, past.sample(2).processes.size
+  assert_eq [0.0, 0.0, 0.0], past.loads(row(8, 0.0), false, 0, 5)
+end

@@ -4,6 +4,7 @@ module wtop/monitor
 import std/int
 import std/text
 import std/traits
+import wtop/past::{Past}
 import wtop/sampling::{Snapshot, ProcessRow}
 import wtop/sockets::{Socket}
 import wtop/themes::{THEMES}
@@ -114,7 +115,7 @@ pub class State
   # What the cursor stays on while the table moves under it; nil until the
   # cursor is moved, and the cursor then keeps its row.
   @followed : ProcessRow?
-  @past : Array(Snapshot)
+  @past : Past
   @points : Array(Point)
   # How many samples before the last one is shown; nil follows the last.
   @back : Int32?
@@ -143,7 +144,7 @@ pub class State
     @interval = 2
     @place = Place.new(1, 1, 1, [] of Heading)
     @followed = nil
-    @past = [snapshot]
+    @past = Past.new(snapshot, PAST)
     @points = [] of Point
     @back = nil
     @described = nil
@@ -163,7 +164,7 @@ pub class State
 
   # The sample on the screen.
   def snapshot : Snapshot
-    @past[@past.size - 1 - behind]
+    @past.sample(behind)
   end
 
   def paused : Bool
@@ -172,7 +173,7 @@ pub class State
 
   # How long before the last sample the one on the screen was taken.
   def seconds_ago : Int32
-    ((@past[@past.size - 1].time - snapshot.time) // 10_000_000_u64).to_i32
+    ((@past.last.time - @past.outline(behind).time) // 10_000_000_u64).to_i32
   end
 
   # The graphs' points up to the sample on the screen, *count* at most.
@@ -187,17 +188,7 @@ pub class State
   # A line's share of the processor in the *count* samples up to the one on
   # the screen, oldest first.
   def trail(line : Line, count : Int32) : Array(Float64)
-    values = [] of Float64
-    last = @past.size - behind
-    index = last - count
-    index = 0 if index < 0
-    while index < last
-      sum = 0.0
-      @past[index].processes.each { |row| sum += row.cpu if of_line?(line, row) }
-      values << sum
-      index += 1
-    end
-    values
+    @past.loads(line.row, @grouping == Grouping::Program, behind, count)
   end
 
   private def of_line?(line : Line, row : ProcessRow) : Bool
@@ -205,8 +196,7 @@ pub class State
   end
 
   def update(snapshot : Snapshot) : Nil
-    @past << snapshot
-    @past.shift if @past.size > PAST
+    @past.add(snapshot)
     memory = snapshot.memory
     @points << Point.new(
       cpu: snapshot.cpu,
@@ -265,11 +255,11 @@ pub class State
   # Whether the screen shows sockets, and has none as new as the last sample.
   # Those of the past are not kept.
   def unconnected? : Bool
-    (@detailing || by_port?) && @sockets_at != @past[@past.size - 1].time
+    (@detailing || by_port?) && @sockets_at != @past.last.time
   end
 
   def connect(list : Array(Socket)) : Nil
-    @sockets_at = @past[@past.size - 1].time
+    @sockets_at = @past.last.time
     @sockets = Hash(UInt64, Array(Socket)).new
     list.each do |socket|
       mine = @sockets[socket.pid]?
@@ -487,16 +477,16 @@ pub class State
     what = "GPU" if @sort == SortKey::Gpu
     top = 0
     most = -1.0
-    @past.each_with_index do |sample, i|
-      load = load_of(sample)
+    @past.size.times do |back|
+      load = load_of(@past.outline(back))
       # Of equals the last.
-      if load >= most
+      if load > most
         most = load
-        top = i
+        top = back
       end
     end
-    @back = @past.size - 1 - top
-    @notice = "The #{what} was busiest here, at #{most.round.to_i}%, in the last #{(@past[@past.size - 1].time - @past[0].time) // 10_000_000_u64} s"
+    @back = top
+    @notice = "The #{what} was busiest here, at #{most.round.to_i}%, in the last #{(@past.last.time - @past.outline(@past.size - 1).time) // 10_000_000_u64} s"
     @cursor = 0
     @followed = nil
     arrange

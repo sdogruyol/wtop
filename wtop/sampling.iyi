@@ -86,6 +86,11 @@ pub struct Snapshot
                  @network : NetworkRow, @gpus : Array(GpuInfo), @temperature : Int32 = 0,
                  @watts : Int32 = 0)
   end
+
+  # The same with other processes.
+  def with(processes : Array(ProcessRow)) : Snapshot
+    Snapshot.new(@time, @uptime, @cpu, @mhz, @cores, @memory, processes, @disks, @network, @gpus, @temperature, @watts)
+  end
 end
 
 # How busy a processor was between two readings, 0 to 100.

@@ -170,6 +170,7 @@ iyi test
 | `wtop.iyi` | the options and the event loop |
 | `wtop/sampling.iyi` | percentages and rates from two readings |
 | `wtop/monitor.iyi` | sorting, grouping, history, cursor, keys |
+| `wtop/past.iyi` | the last 300 samples, kept as what changed |
 | `wtop/view.iyi` | the frame |
 | `wtop/drawing.iyi` | braille graphs, meters, panels, the screen |
 | `wtop/width.iyi` | how many columns a text takes |
