@@ -3,13 +3,13 @@
 # one is on many boards a number that never moves.
 
 @[Unsafe("reads the memory Core Temp shares with other programs")]
-module wintop/coretemp
+module wtop/coretemp
 
 import std/float
 import std/int
-import wintop/wide::{wide}
+import wtop/wide::{wide}
 
-lib ::LibWintopSharing
+lib ::LibWtopSharing
   fun OpenFileMappingW(access : UInt32, inherit : Int32, name : UInt16*) : Void*
   fun MapViewOfFile(mapping : Void*, access : UInt32, high : UInt32, low : UInt32, size : UInt64) : Void*
   fun UnmapViewOfFile(view : Void*) : Int32
@@ -41,15 +41,15 @@ MOST_LIMITS  =  128
 # showing the last temperature it wrote.
 pub def cpu_temperature(areas : Array(String) = AREAS) : Int32
   areas.each do |area|
-    mapping = LibWintopSharing.OpenFileMappingW(READ_VIEW, 0, wide(area))
+    mapping = LibWtopSharing.OpenFileMappingW(READ_VIEW, 0, wide(area))
     next if mapping.address == 0_u64
-    view = LibWintopSharing.MapViewOfFile(mapping, READ_VIEW, 0_u32, 0_u32, 0_u64)
+    view = LibWtopSharing.MapViewOfFile(mapping, READ_VIEW, 0_u32, 0_u32, 0_u64)
     found = 0
     if view.address != 0_u64
       found = hottest(view.as(Pointer(UInt8)))
-      LibWintopSharing.UnmapViewOfFile(view)
+      LibWtopSharing.UnmapViewOfFile(view)
     end
-    LibWintopSharing.CloseHandle(mapping)
+    LibWtopSharing.CloseHandle(mapping)
     return found if found > 0
   end
   0

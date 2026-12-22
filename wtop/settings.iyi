@@ -1,6 +1,6 @@
-# The choices kept between runs, in %APPDATA%\wintop\settings. Not being
+# The choices kept between runs, in %APPDATA%\wtop\settings. Not being
 # able to read or write them is no reason not to run.
-module wintop/settings
+module wtop/settings
 
 import std/dir::{Dir}
 import std/env::{ENV}
@@ -8,7 +8,7 @@ import std/file::{File}
 
 def folder : String?
   base = ENV["APPDATA"]?
-  base.is_a?(String) && !base.empty? ? File.join(base, "wintop") : nil
+  base.is_a?(String) && !base.empty? ? File.join(base, "wtop") : nil
 end
 
 pub def load_settings : String

@@ -1,13 +1,13 @@
-# What wintop is showing and what a key does to it.
-module wintop/monitor
+# What wtop is showing and what a key does to it.
+module wtop/monitor
 
 import std/int
 import std/text
 import std/traits
-import wintop/sampling::{Snapshot, ProcessRow}
-import wintop/sockets::{Socket}
-import wintop/themes::{THEMES}
-import wintop/winapi::{ProcessDetails}
+import wtop/sampling::{Snapshot, ProcessRow}
+import wtop/sockets::{Socket}
+import wtop/themes::{THEMES}
+import wtop/winapi::{ProcessDetails}
 import itui/src/tui::{KeyEvent, KeyKind}
 
 # What the process table can be sorted by, in the order the columns stand.

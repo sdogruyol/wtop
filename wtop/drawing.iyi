@@ -1,12 +1,12 @@
 # The pieces a panel is made of: braille graphs, meters, boxes with a title
 # in the border, and the screen that writes only the rows that changed.
-module wintop/drawing
+module wtop/drawing
 
 import std/int
 import std/float
 import std/text
-import wintop/themes::{THEMES, Theme}
-import wintop/width::{cut, fit, width_of}
+import wtop/themes::{THEMES, Theme}
+import wtop/width::{cut, fit, width_of}
 import itui/src/tui::{Ansi, Color, Terminal}
 
 # The colours of the theme in use.

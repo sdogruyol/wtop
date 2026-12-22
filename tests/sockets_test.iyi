@@ -1,7 +1,7 @@
 module tests/sockets_test
 
 import std/process::{Process}
-import wintop/sockets::{address_text, sockets}
+import wtop/sockets::{address_text, sockets}
 
 def v6(groups : Array(Int32)) : String
   bytes = [] of UInt8

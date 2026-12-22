@@ -1,4 +1,4 @@
-# wintop
+# wtop
 
 A resource monitor for the Windows terminal, in the manner of btop, written in
 [iyi](https://iyi.dev) with [itui](https://github.com/canermastan/itui).
@@ -21,14 +21,14 @@ A resource monitor for the Windows terminal, in the manner of btop, written in
 iyi 0.22.0 and the Visual C++ build tools are needed to build it.
 
 ```powershell
-iyi run wintop.iyi
+iyi run wtop.iyi
 ```
 
 ```powershell
-iyi build --release wintop.iyi -o wintop.exe
+iyi build --release wtop.iyi -o wtop.exe
 ```
 
-`wintop --once 120x40` prints one frame and exits.
+`wtop --once 120x40` prints one frame and exits.
 
 ## Keys
 
@@ -52,7 +52,7 @@ iyi build --release wintop.iyi -o wintop.exe
 | `?` | the keys |
 | `q`, `Ctrl-C` | quit |
 
-The sorting, the view, the interval and the theme are kept in `%APPDATA%\wintop\settings`.
+The sorting, the view, the interval and the theme are kept in `%APPDATA%\wtop\settings`.
 
 ## What the numbers are
 
@@ -80,15 +80,15 @@ The sorting, the view, the interval and the theme are kept in `%APPDATA%\wintop\
 
 ## Layout
 
-- `wintop.iyi`: the options and the event loop
-- `wintop/winapi.iyi`, `devices.iyi`, `counters.iyi`, `adapters.iyi`, `coretemp.iyi`,
+- `wtop.iyi`: the options and the event loop
+- `wtop/winapi.iyi`, `devices.iyi`, `counters.iyi`, `adapters.iyi`, `coretemp.iyi`,
   `sockets.iyi`, `wide.iyi`: the Windows calls, and the only `@[Unsafe]` modules
-- `wintop/sampling.iyi`: percentages and rates from two readings
-- `wintop/monitor.iyi`: sorting, grouping, history, cursor, keys
-- `wintop/drawing.iyi`: braille graphs, meters, panels, the screen
-- `wintop/width.iyi`: how many columns a text takes
-- `wintop/themes.iyi`: the colours
-- `wintop/view.iyi`: the frame
-- `wintop/settings.iyi`: what is kept between runs
+- `wtop/sampling.iyi`: percentages and rates from two readings
+- `wtop/monitor.iyi`: sorting, grouping, history, cursor, keys
+- `wtop/drawing.iyi`: braille graphs, meters, panels, the screen
+- `wtop/width.iyi`: how many columns a text takes
+- `wtop/themes.iyi`: the colours
+- `wtop/view.iyi`: the frame
+- `wtop/settings.iyi`: what is kept between runs
 
 `iyi test` runs the tests.

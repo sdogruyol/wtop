@@ -1,5 +1,5 @@
-# The colours wintop can wear. The background is always the terminal's own.
-module wintop/themes
+# The colours wtop can wear. The background is always the terminal's own.
+module wtop/themes
 
 import itui/src/tui::{Color}
 
@@ -57,7 +57,7 @@ def color(rgb : Int32) : Color
 end
 
 pub THEMES = [
-  Theme.new("wintop",
+  Theme.new("wtop",
     [0x10B981, 0xF59E0B, 0xE11D48, 0xA78BFA, 0x38BDF8, 0x22D3EE, 0xF472B6],
     [0xFACC15, 0xF8FAFC, 0x94A3B8, 0x334155], [0x10B981, 0xFACC15, 0xEF4444], [0xBE123C, 0xFFFFFF]),
   Theme.new("nord",

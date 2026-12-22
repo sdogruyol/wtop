@@ -1,6 +1,6 @@
 module tests/width_test
 
-import wintop/width::{cut, fit, plain, right, width_of}
+import wtop/width::{cut, fit, plain, right, width_of}
 
 test "a wide character takes two columns, and a colour none" do
   assert_eq 7, width_of("wt.exe┃")

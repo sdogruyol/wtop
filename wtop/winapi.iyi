@@ -1,13 +1,13 @@
 # What Windows says about the machine, read and copied out of its buffers.
 
 @[Unsafe("reads the system's counters through ntdll, kernel32 and advapi32")]
-module wintop/winapi
+module wtop/winapi
 
 import std/int
-import wintop/wide::{narrow, narrow_until_zero, wide}
+import wtop/wide::{narrow, narrow_until_zero, wide}
 
 @[Link("ntdll")]
-lib ::LibWintopNt
+lib ::LibWtopNt
   # The class numbers: 5 is SystemProcessInformation, 8 is
   # SystemProcessorPerformanceInformation.
   fun NtQuerySystemInformation(kind : UInt32, info : Void*, length : UInt32, needed : UInt32*) : Int32
@@ -15,7 +15,7 @@ lib ::LibWintopNt
   fun NtQueryInformationProcess(process : Void*, kind : UInt32, info : Void*, length : UInt32, needed : UInt32*) : Int32
 end
 
-lib ::LibWintopKernel
+lib ::LibWtopKernel
   struct PerformanceInfo
     size : UInt32
     commit_total : UInt64
@@ -49,7 +49,7 @@ lib ::LibWintopKernel
 end
 
 @[Link("advapi32")]
-lib ::LibWintopRegistry
+lib ::LibWtopRegistry
   fun RegGetValueW(key : Void*, subkey : UInt16*, value : UInt16*, flags : UInt32,
                    type : UInt32*, data : Void*, size : UInt32*) : Int32
   fun OpenProcessToken(process : Void*, access : UInt32, token : Void**) : Int32
@@ -161,15 +161,15 @@ ERROR_INVALID_PARAMETER           =         87
 
 # Ends process *pid*, if it is still the one that started at *started*: the
 # pid of a process that ended is given to another. One whose end stops
-# Windows is refused, and so is wintop, which has a terminal to put back.
+# Windows is refused, and so is wtop, which has a terminal to put back.
 pub def end_process(pid : UInt64, started : UInt64) : Nil | EndError
-  return EndError.new("this is wintop; q quits") if pid == LibWintopKernel.GetCurrentProcessId.to_u64
-  process = LibWintopKernel.OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid.to_u32)
+  return EndError.new("this is wtop; q quits") if pid == LibWtopKernel.GetCurrentProcessId.to_u64
+  process = LibWtopKernel.OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid.to_u32)
   return refusal if process.address == 0_u64
-  defer LibWintopKernel.CloseHandle(process)
+  defer LibWtopKernel.CloseHandle(process)
   objection = untouchable(process, started)
   return objection if objection.is_a?(EndError)
-  return refusal if LibWintopKernel.TerminateProcess(process, 1) == 0
+  return refusal if LibWtopKernel.TerminateProcess(process, 1) == 0
   nil
 end
 
@@ -180,12 +180,12 @@ def untouchable(process : Pointer(Void), started : UInt64) : Nil | EndError
   exited = 0_u64
   kernel = 0_u64
   user = 0_u64
-  if LibWintopKernel.GetProcessTimes(process, pointerof(created), pointerof(exited), pointerof(kernel), pointerof(user)) == 0
+  if LibWtopKernel.GetProcessTimes(process, pointerof(created), pointerof(exited), pointerof(kernel), pointerof(user)) == 0
     return refusal
   end
   return EndError.new("it has already ended") if created != started
   critical = 0
-  return refusal if LibWintopKernel.IsProcessCritical(process, pointerof(critical)) == 0
+  return refusal if LibWtopKernel.IsProcessCritical(process, pointerof(critical)) == 0
   critical == 0 ? nil : EndError.new("Windows cannot run without it")
 end
 
@@ -198,12 +198,12 @@ REALTIME       = 0x100_u32
 # Moves process *pid*, if it is still the one that started at *started*, one
 # priority up or down, and answers the name of the one it has then.
 pub def shift_priority(pid : UInt64, started : UInt64, up : Bool) : String | EndError
-  process = LibWintopKernel.OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid.to_u32)
+  process = LibWtopKernel.OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid.to_u32)
   return refusal if process.address == 0_u64
-  defer LibWintopKernel.CloseHandle(process)
+  defer LibWtopKernel.CloseHandle(process)
   objection = untouchable(process, started)
   return objection if objection.is_a?(EndError)
-  now = LibWintopKernel.GetPriorityClass(process)
+  now = LibWtopKernel.GetPriorityClass(process)
   return refusal if now == 0_u32
   # From realtime there is only down, to the highest here.
   return EndError.new("it runs in realtime") if now == REALTIME && up
@@ -212,7 +212,7 @@ pub def shift_priority(pid : UInt64, started : UInt64, up : Bool) : String | End
   to = 0 if to < 0
   to = PRIORITIES.size - 1 if to >= PRIORITIES.size
   return PRIORITY_NAMES[to] if PRIORITIES[to] == now
-  return refusal if LibWintopKernel.SetPriorityClass(process, PRIORITIES[to]) == 0
+  return refusal if LibWtopKernel.SetPriorityClass(process, PRIORITIES[to]) == 0
   PRIORITY_NAMES[to]
 end
 
@@ -220,19 +220,19 @@ end
 # the one that started at *started*.
 pub def process_details(pid : UInt64, started : UInt64) : ProcessDetails
   unknown = ProcessDetails.new("", "", "")
-  process = LibWintopKernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid.to_u32)
+  process = LibWtopKernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid.to_u32)
   return unknown if process.address == 0_u64
-  defer LibWintopKernel.CloseHandle(process)
+  defer LibWtopKernel.CloseHandle(process)
   created = 0_u64
   exited = 0_u64
   kernel = 0_u64
   user = 0_u64
-  LibWintopKernel.GetProcessTimes(process, pointerof(created), pointerof(exited), pointerof(kernel), pointerof(user))
+  LibWtopKernel.GetProcessTimes(process, pointerof(created), pointerof(exited), pointerof(kernel), pointerof(user))
   return unknown if created != started
 
   size = 1024
   buffer = Pointer(UInt16).malloc(size.to_u64)
-  found = LibWintopKernel.QueryFullProcessImageNameW(process, 0, buffer, pointerof(size))
+  found = LibWtopKernel.QueryFullProcessImageNameW(process, 0, buffer, pointerof(size))
   ProcessDetails.new(found == 0 ? "" : narrow(buffer, size), command_line(process), user_name(process))
 end
 
@@ -241,7 +241,7 @@ def command_line(process : Pointer(Void)) : String
   length = 65_552_u32
   buffer = Pointer(UInt8).malloc(length.to_u64)
   needed = 0_u32
-  return "" if LibWintopNt.NtQueryInformationProcess(process, 60_u32, buffer.as(Void*), length, pointerof(needed)) < 0
+  return "" if LibWtopNt.NtQueryInformationProcess(process, 60_u32, buffer.as(Void*), length, pointerof(needed)) < 0
   bytes = buffer.as(Pointer(UInt16)).value.to_i32
   text = (buffer + 8).as(Pointer(UInt64)).value
   text == 0_u64 ? "" : narrow(Pointer(UInt16).new(text), bytes // 2)
@@ -250,25 +250,25 @@ end
 def user_name(process : Pointer(Void)) : String
   token = Pointer(Void).new(0_u64)
   # 8 is TOKEN_QUERY, and class 1 is TokenUser: a pointer to the SID first.
-  return "" if LibWintopRegistry.OpenProcessToken(process, 8_u32, pointerof(token)) == 0
-  defer LibWintopKernel.CloseHandle(token)
+  return "" if LibWtopRegistry.OpenProcessToken(process, 8_u32, pointerof(token)) == 0
+  defer LibWtopKernel.CloseHandle(token)
   info = Pointer(UInt64).malloc(32_u64)
   needed = 0_u32
-  return "" if LibWintopRegistry.GetTokenInformation(token, 1_u32, info.as(Void*), 256_u32, pointerof(needed)) == 0
+  return "" if LibWtopRegistry.GetTokenInformation(token, 1_u32, info.as(Void*), 256_u32, pointerof(needed)) == 0
   name = Pointer(UInt16).malloc(256_u64)
   domain = Pointer(UInt16).malloc(256_u64)
   name_size = 256_u32
   domain_size = 256_u32
   use = 0_u32
   sid = Pointer(Void).new(info[0])
-  done = LibWintopRegistry.LookupAccountSidW(Pointer(UInt16).new(0_u64), sid, name, pointerof(name_size),
+  done = LibWtopRegistry.LookupAccountSidW(Pointer(UInt16).new(0_u64), sid, name, pointerof(name_size),
     domain, pointerof(domain_size), pointerof(use))
   done == 0 ? "" : narrow_until_zero(name, 256)
 end
 
 # The last call's failure, in words.
 def refusal : EndError
-  code = LibWintopKernel.GetLastError
+  code = LibWtopKernel.GetLastError
   case code
   when ERROR_ACCESS_DENIED     then EndError.new("access denied")
   when ERROR_INVALID_PARAMETER then EndError.new("it has already ended")
@@ -344,10 +344,10 @@ pub class Native
   end
 
   def memory : MemoryInfo | NativeError
-    info = LibWintopKernel::PerformanceInfo.new
-    size = sizeof(LibWintopKernel::PerformanceInfo).to_u32
+    info = LibWtopKernel::PerformanceInfo.new
+    size = sizeof(LibWtopKernel::PerformanceInfo).to_u32
     info.size = size
-    return NativeError.new("GetPerformanceInfo", 0) if LibWintopKernel.K32GetPerformanceInfo(pointerof(info), size) == 0
+    return NativeError.new("GetPerformanceInfo", 0) if LibWtopKernel.K32GetPerformanceInfo(pointerof(info), size) == 0
     page = info.page_size
     MemoryInfo.new(
       total: info.physical_total * page,
@@ -359,13 +359,13 @@ pub class Native
   end
 
   def uptime_seconds : UInt64
-    LibWintopKernel.GetTickCount64 // 1000_u64
+    LibWtopKernel.GetTickCount64 // 1000_u64
   end
 
   # Now, in 100 ns units since 1601, as processes' start times are.
   def now : UInt64
     time = 0_i64
-    LibWintopKernel.GetSystemTimeAsFileTime(pointerof(time))
+    LibWtopKernel.GetSystemTimeAsFileTime(pointerof(time))
     time.to_u64
   end
 
@@ -387,7 +387,7 @@ pub class Native
   end
 
   private def processor(value : String, data : Pointer(Void), size : Pointer(UInt32)) : Int32
-    LibWintopRegistry.RegGetValueW(Pointer(Void).new(HKEY_LOCAL_MACHINE),
+    LibWtopRegistry.RegGetValueW(Pointer(Void).new(HKEY_LOCAL_MACHINE),
       wide("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0"), wide(value),
       ANY_TYPE, Pointer(UInt32).new(0_u64), data, size)
   end
@@ -399,7 +399,7 @@ pub class Native
     needed = 0_u32
     8.times do
       length = @capacity - @capacity % record
-      status = LibWintopNt.NtQuerySystemInformation(kind, @buffer.as(Void*), length.to_u32, pointerof(needed))
+      status = LibWtopNt.NtQuerySystemInformation(kind, @buffer.as(Void*), length.to_u32, pointerof(needed))
       return needed.to_i32 if status >= 0
       return NativeError.new("NtQuerySystemInformation", status) if status != STATUS_LENGTH_MISMATCH
       # Processes start between the two calls, so more than was asked for.

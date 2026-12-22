@@ -1,7 +1,7 @@
 module tests/counters_test
 
-import wintop/adapters::{AMD, Adapter, INTEL, NVIDIA, Sensors, gpu?, integrated?, readings}
-import wintop/counters::{Reading, Use, adapter_loads, adapter_of, gpu_info, graphics_watts, package_watts, pid_of}
+import wtop/adapters::{AMD, Adapter, INTEL, NVIDIA, Sensors, gpu?, integrated?, readings}
+import wtop/counters::{Reading, Use, adapter_loads, adapter_of, gpu_info, graphics_watts, package_watts, pid_of}
 
 test "a processor's power is its package's, with nothing counted twice" do
   meters = [

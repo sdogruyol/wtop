@@ -1,8 +1,8 @@
 module tests/sampling_test
 
-import wintop/devices::{AdapterTotals, DiskTotals}
-import wintop/sampling::{Sampler, busy, disk_rows, network_row, process_rows}
-import wintop/winapi::{CoreTimes, RawProcess}
+import wtop/devices::{AdapterTotals, DiskTotals}
+import wtop/sampling::{Sampler, busy, disk_rows, network_row, process_rows}
+import wtop/winapi::{CoreTimes, RawProcess}
 
 NO_GPU = Hash(UInt64, Float64).new
 

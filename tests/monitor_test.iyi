@@ -1,12 +1,12 @@
 module tests/monitor_test
 
 import itui/src/tui::{Ansi, KeyEvent}
-import wintop/counters::{GpuInfo}
-import wintop/monitor::{Grouping, Heading, Place, State, SortKey}
-import wintop/sampling::{DiskRow, NetworkRow, Snapshot, ProcessRow}
-import wintop/view::{frame, rate_text, size_text, uptime_text}
-import wintop/sockets::{Socket}
-import wintop/winapi::{MemoryInfo, ProcessDetails}
+import wtop/counters::{GpuInfo}
+import wtop/monitor::{Grouping, Heading, Place, State, SortKey}
+import wtop/sampling::{DiskRow, NetworkRow, Snapshot, ProcessRow}
+import wtop/view::{frame, rate_text, size_text, uptime_text}
+import wtop/sockets::{Socket}
+import wtop/winapi::{MemoryInfo, ProcessDetails}
 
 GIB    = 1_u64 << 30
 SECOND = 10_000_000_u64

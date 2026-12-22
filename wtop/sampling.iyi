@@ -1,14 +1,14 @@
 # Two readings of the machine and what happened between them. The counters
 # only grow, so every percentage and every rate is a difference over a
 # difference.
-module wintop/sampling
+module wtop/sampling
 
 import std/int
 import std/float
-import wintop/coretemp::{cpu_temperature}
-import wintop/counters::{CounterSet, GpuInfo}
-import wintop/devices::{AdapterTotals, DiskTotals, adapters, disks}
-import wintop/winapi::{Native, NativeError, CoreTimes, RawProcess, MemoryInfo}
+import wtop/coretemp::{cpu_temperature}
+import wtop/counters::{CounterSet, GpuInfo}
+import wtop/devices::{AdapterTotals, DiskTotals, adapters, disks}
+import wtop/winapi::{Native, NativeError, CoreTimes, RawProcess, MemoryInfo}
 
 # A process between two readings. *cpu* is its share of the whole machine
 # and *gpu* of its busiest engine, 0 to 100, as Task Manager counts them;

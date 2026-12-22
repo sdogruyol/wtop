@@ -3,21 +3,21 @@
 # library is asked besides, for the power in watts.
 
 @[Unsafe("asks the graphics drivers through gdi32 and NVIDIA's nvml.dll")]
-module wintop/adapters
+module wtop/adapters
 
 import std/int
 import std/format::{sprintf}
-import wintop/wide::{narrow_until_zero, wide}
+import wtop/wide::{narrow_until_zero, wide}
 
 @[Link("gdi32")]
-lib ::LibWintopGraphics
+lib ::LibWtopGraphics
   fun D3DKMTEnumAdapters2(request : Void*) : Int32
   fun D3DKMTOpenAdapterFromLuid(request : Void*) : Int32
   fun D3DKMTQueryAdapterInfo(request : Void*) : Int32
   fun D3DKMTCloseAdapter(handle : UInt32*) : Int32
 end
 
-lib ::LibWintopLoader
+lib ::LibWtopLoader
   fun LoadLibraryExW(name : UInt16*, file : Void*, flags : UInt32) : Void*
   fun GetProcAddress(library : Void*, name : UInt8*) : Void*
 end
@@ -114,11 +114,11 @@ pub class AdapterList
     list = [] of Adapter
     request = Pointer(UInt64).malloc(2_u64)
     # Without a place for them, it answers how many there may be.
-    return list if LibWintopGraphics.D3DKMTEnumAdapters2(request.as(Void*)) < 0
+    return list if LibWtopGraphics.D3DKMTEnumAdapters2(request.as(Void*)) < 0
     room = request.as(Pointer(UInt32)).value
     records = Pointer(UInt8).malloc((room.to_i32 * ADAPTER_RECORD + 8).to_u64)
     request[1] = records.address
-    return list if LibWintopGraphics.D3DKMTEnumAdapters2(request.as(Void*)) < 0
+    return list if LibWtopGraphics.D3DKMTEnumAdapters2(request.as(Void*)) < 0
     seen = Hash(UInt64, Adapter?).new
     request.as(Pointer(UInt32)).value.to_i32.times do |i|
       record = records + i * ADAPTER_RECORD
@@ -127,7 +127,7 @@ pub class AdapterList
       adapter = @known.has_key?(id) ? @known[id] : describe(id, handle)
       seen[id] = adapter
       list << adapter if adapter.is_a?(Adapter)
-      LibWintopGraphics.D3DKMTCloseAdapter(pointerof(handle))
+      LibWtopGraphics.D3DKMTCloseAdapter(pointerof(handle))
     end
     @known = seen
     list.sort_in_place { |a, b| a.dedicated == b.dedicated ? (a.id < b.id ? -1 : 1) : (a.dedicated > b.dedicated ? -1 : 1) }
@@ -138,13 +138,13 @@ pub class AdapterList
     request = Pointer(UInt32).malloc(3_u64)
     request[0] = (adapter.id & 0xFFFFFFFF_u64).to_u32
     request[1] = (adapter.id >> 32).to_u32
-    return Sensors.new if LibWintopGraphics.D3DKMTOpenAdapterFromLuid(request.as(Void*)) < 0
+    return Sensors.new if LibWtopGraphics.D3DKMTOpenAdapterFromLuid(request.as(Void*)) < 0
     handle = request[2]
     # D3DKMT_ADAPTER_PERFDATA: the speed of the fan, tenths of a percent of
     # power and tenths of a degree, after six numbers not needed here.
     data = Pointer(UInt8).malloc(64_u64)
     answered = ask(handle, PERFORMANCE, data, 64)
-    LibWintopGraphics.D3DKMTCloseAdapter(pointerof(handle))
+    LibWtopGraphics.D3DKMTCloseAdapter(pointerof(handle))
     watts = adapter.vendor == NVIDIA ? nvidia_watts(adapter) : 0
     return Sensors.new(watts: watts) unless answered
     readings(half(data, 56), half(data, 48), half(data, 52), watts)
@@ -176,7 +176,7 @@ pub class AdapterList
     request[0] = (kind.to_u64 << 32) | handle.to_u64
     request[1] = answer.address
     request[2] = size.to_u64
-    LibWintopGraphics.D3DKMTQueryAdapterInfo(request.as(Void*)) >= 0
+    LibWtopGraphics.D3DKMTQueryAdapterInfo(request.as(Void*)) >= 0
   end
 
   private def half(record : Pointer(UInt8), at : Int32) : UInt32
@@ -188,14 +188,14 @@ pub class AdapterList
   private def nvidia_watts(adapter : Adapter) : Int32
     unless @looked
       @looked = true
-      library = LibWintopLoader.LoadLibraryExW(wide("nvml.dll"), Pointer(Void).new(0_u64), SEARCH_SYSTEM32)
+      library = LibWtopLoader.LoadLibraryExW(wide("nvml.dll"), Pointer(Void).new(0_u64), SEARCH_SYSTEM32)
       if library.address != 0_u64
-        start = LibWintopLoader.GetProcAddress(library, "nvmlInit_v2".to_unsafe)
+        start = LibWtopLoader.GetProcAddress(library, "nvmlInit_v2".to_unsafe)
         @library = library if start.address != 0_u64 && c_function(Proc(Int32), start).call == 0
       end
     end
     return 0 if @library.address == 0_u64
-    question = LibWintopLoader.GetProcAddress(@library, "nvmlDeviceGetPowerUsage".to_unsafe)
+    question = LibWtopLoader.GetProcAddress(@library, "nvmlDeviceGetPowerUsage".to_unsafe)
     device = nvidia_device(adapter)
     return 0 if question.address == 0_u64 || device.address == 0_u64
     milliwatts = 0_u32
@@ -208,7 +208,7 @@ pub class AdapterList
     found = @devices[adapter.id]?
     return found if found.is_a?(Pointer(Void))
     device = Pointer(Void).new(0_u64)
-    find = LibWintopLoader.GetProcAddress(@library, "nvmlDeviceGetHandleByPciBusId_v2".to_unsafe)
+    find = LibWtopLoader.GetProcAddress(@library, "nvmlDeviceGetHandleByPciBusId_v2".to_unsafe)
     if find.address != 0_u64
       slot = sprintf("00000000:%02X:%02X.0", adapter.bus, adapter.device)
       c_function(Proc(Pointer(UInt8), Pointer(Pointer(Void)), Int32), find).call(slot.to_unsafe, pointerof(device))

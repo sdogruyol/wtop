@@ -1,17 +1,17 @@
 # The frame: the processor above, the other resources and the processes
 # below, the keys last.
-module wintop/view
+module wtop/view
 
 import std/int
 import std/float
 import std/format::{sprintf}
 import std/text
-import wintop/counters::{GpuInfo}
-import wintop/drawing::*
-import wintop/monitor::{Grouping, Heading, Line, Place, State, SortKey}
-import wintop/sampling::{DiskRow, ProcessRow, Snapshot}
-import wintop/themes::{THEMES}
-import wintop/width::{cut, fit, plain, right, width_of}
+import wtop/counters::{GpuInfo}
+import wtop/drawing::*
+import wtop/monitor::{Grouping, Heading, Line, Place, State, SortKey}
+import wtop/sampling::{DiskRow, ProcessRow, Snapshot}
+import wtop/themes::{THEMES}
+import wtop/width::{cut, fit, plain, right, width_of}
 import itui/src/tui::{Color, HelpBar, KeyBinding}
 
 pub MIN_COLUMNS = 50
@@ -53,7 +53,7 @@ KEYS = [
 pub def frame(state : State, columns : Int32, rows : Int32) : Array(String)
   Palette.use(THEMES[state.theme])
   if columns < MIN_COLUMNS || rows < MIN_ROWS
-    lines = [fit("wintop needs #{MIN_COLUMNS}x#{MIN_ROWS}, this is #{columns}x#{rows}", columns)]
+    lines = [fit("wtop needs #{MIN_COLUMNS}x#{MIN_ROWS}, this is #{columns}x#{rows}", columns)]
     (rows - 1).times { lines << " " * columns }
     return lines
   end

@@ -1,6 +1,6 @@
 # How many columns a text takes on the screen. itui counts characters, and a
 # process may be named in Chinese or with an emoji, which take two each.
-module wintop/width
+module wtop/width
 
 import std/text
 

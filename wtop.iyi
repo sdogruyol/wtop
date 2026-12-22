@@ -1,22 +1,22 @@
-# wintop: a resource monitor for the Windows terminal.
-module wintop
+# wtop: a resource monitor for the Windows terminal.
+module wtop
 
 import std/int
 import std/text
 import std/time::{Time}
-import wintop/drawing::{Screen}
-import wintop/sampling::{Sampler, Snapshot, ProcessRow}
-import wintop/sockets::{sockets}
-import wintop/winapi::{NativeError, EndError, end_process, process_details, shift_priority}
-import wintop/monitor::{State}
-import wintop/settings::{load_settings, save_settings}
-import wintop/view::{frame}
+import wtop/drawing::{Screen}
+import wtop/sampling::{Sampler, Snapshot, ProcessRow}
+import wtop/sockets::{sockets}
+import wtop/winapi::{NativeError, EndError, end_process, process_details, shift_priority}
+import wtop/monitor::{State}
+import wtop/settings::{load_settings, save_settings}
+import wtop/view::{frame}
 import itui/src/tui::{KeyEvent, Terminal}
 
 VERSION = "0.4.0"
 
 USAGE = <<-TEXT
-  Usage: wintop [options]
+  Usage: wtop [options]
 
       --once [COLSxROWS]  print one frame and exit
       --version           print the version
@@ -31,7 +31,7 @@ def now_ms : Int64
 end
 
 def fail(message : String) : NoReturn
-  STDERR.write("wintop: #{message}\n")
+  STDERR.write("wtop: #{message}\n")
   exit 1
 end
 
@@ -197,7 +197,7 @@ if args.empty?
 elsif args[0] == "--once"
   print_once(args.size > 1 ? args[1] : "100x30")
 elsif args[0] == "--version"
-  puts "wintop #{VERSION}"
+  puts "wtop #{VERSION}"
 elsif args[0] == "--help"
   puts USAGE
 else

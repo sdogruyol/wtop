@@ -1,13 +1,13 @@
 module tests/view_test
 
 import itui/src/tui::{Ansi, KeyEvent}
-import wintop/counters::{GpuInfo}
-import wintop/monitor::{State}
-import wintop/sampling::{DiskRow, NetworkRow, ProcessRow, Snapshot}
-import wintop/sockets::{Socket}
-import wintop/view::{frame, short_name}
-import wintop/width::{width_of}
-import wintop/winapi::{MemoryInfo}
+import wtop/counters::{GpuInfo}
+import wtop/monitor::{State}
+import wtop/sampling::{DiskRow, NetworkRow, ProcessRow, Snapshot}
+import wtop/sockets::{Socket}
+import wtop/view::{frame, short_name}
+import wtop/width::{width_of}
+import wtop/winapi::{MemoryInfo}
 
 GIB = 1_u64 << 30
 

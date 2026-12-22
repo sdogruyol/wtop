@@ -2,16 +2,16 @@
 # whom, how fast the processor runs, and on how much power.
 
 @[Unsafe("reads performance counters through pdh")]
-module wintop/counters
+module wtop/counters
 
 import std/int
 import std/float
 import std/text
-import wintop/adapters::{Adapter, AdapterList, INTEL, Sensors}
-import wintop/wide::{narrow_until_zero, wide}
+import wtop/adapters::{Adapter, AdapterList, INTEL, Sensors}
+import wtop/wide::{narrow_until_zero, wide}
 
 @[Link("pdh")]
-lib ::LibWintopPdh
+lib ::LibWtopPdh
   fun PdhOpenQueryW(source : UInt16*, user : UInt64, query : Void**) : UInt32
   fun PdhAddEnglishCounterW(query : Void*, path : UInt16*, user : UInt64, counter : Void**) : UInt32
   fun PdhCollectQueryData(query : Void*) : UInt32
@@ -189,7 +189,7 @@ pub class CounterSet
     @watts = 0
     @gpus = [] of GpuInfo
     query = none
-    if LibWintopPdh.PdhOpenQueryW(Pointer(UInt16).new(0_u64), 0_u64, pointerof(query)) == 0_u32
+    if LibWtopPdh.PdhOpenQueryW(Pointer(UInt16).new(0_u64), 0_u64, pointerof(query)) == 0_u32
       @query = query
       @engines = counter("\\GPU Engine(*)\\Utilization Percentage")
       @dedicated = counter("\\GPU Adapter Memory(*)\\Dedicated Usage")
@@ -206,7 +206,7 @@ pub class CounterSet
   # Takes a reading. A counter that is a rate needs two before it answers.
   def read : Nil
     return if @query.address == 0_u64
-    return if LibWintopPdh.PdhCollectQueryData(@query) != 0_u32
+    return if LibWtopPdh.PdhCollectQueryData(@query) != 0_u32
     speeds = values(@clock)
     @speed = speeds.empty? ? 0.0 : speeds[0].value
     meters = values(@energy)
@@ -254,7 +254,7 @@ pub class CounterSet
 
   private def counter(path : String) : Pointer(Void)
     made = Pointer(Void).new(0_u64)
-    status = LibWintopPdh.PdhAddEnglishCounterW(@query, wide(path), 0_u64, pointerof(made))
+    status = LibWtopPdh.PdhAddEnglishCounterW(@query, wide(path), 0_u64, pointerof(made))
     status == 0_u32 ? made : Pointer(Void).new(0_u64)
   end
 
@@ -263,12 +263,12 @@ pub class CounterSet
     return list if counter.address == 0_u64
     size = @capacity
     count = 0_u32
-    status = LibWintopPdh.PdhGetFormattedCounterArrayW(counter, FORMAT_DOUBLE, pointerof(size), pointerof(count), @items.as(Void*))
+    status = LibWtopPdh.PdhGetFormattedCounterArrayW(counter, FORMAT_DOUBLE, pointerof(size), pointerof(count), @items.as(Void*))
     if status == MORE_DATA
       @capacity = size + (1_u32 << 14)
       @items = Pointer(UInt8).malloc(@capacity.to_u64)
       size = @capacity
-      status = LibWintopPdh.PdhGetFormattedCounterArrayW(counter, FORMAT_DOUBLE, pointerof(size), pointerof(count), @items.as(Void*))
+      status = LibWtopPdh.PdhGetFormattedCounterArrayW(counter, FORMAT_DOUBLE, pointerof(size), pointerof(count), @items.as(Void*))
     end
     return list if status != 0_u32
     count.to_i32.times do |i|

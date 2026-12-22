@@ -1,12 +1,12 @@
 # The disks and the network: totals since boot, as Windows counts them.
 
 @[Unsafe("reads disk and network counters through kernel32 and iphlpapi")]
-module wintop/devices
+module wtop/devices
 
 import std/int
-import wintop/wide::{narrow_until_zero, wide}
+import wtop/wide::{narrow_until_zero, wide}
 
-lib ::LibWintopDisk
+lib ::LibWtopDisk
   fun GetLogicalDrives : UInt32
   fun GetDriveTypeW(root : UInt16*) : UInt32
   fun GetDiskFreeSpaceExW(root : UInt16*, available : UInt64*, total : UInt64*, free : UInt64*) : Int32
@@ -18,7 +18,7 @@ lib ::LibWintopDisk
 end
 
 @[Link("iphlpapi")]
-lib ::LibWintopNetwork
+lib ::LibWtopNetwork
   fun GetIfTable2(table : Void**) : UInt32
   fun FreeMibTable(table : Void*) : Void
 end
@@ -66,17 +66,17 @@ ROW_SENT     = 1280
 
 pub def disks : Array(DiskTotals)
   list = [] of DiskTotals
-  mask = LibWintopDisk.GetLogicalDrives
+  mask = LibWtopDisk.GetLogicalDrives
   26.times do |i|
     next if (mask >> i) & 1_u32 == 0_u32
     letter = String.new([(65 + i).to_u8])
     root = wide(letter + ":\\")
-    next if LibWintopDisk.GetDriveTypeW(root) != DRIVE_FIXED
+    next if LibWtopDisk.GetDriveTypeW(root) != DRIVE_FIXED
     available = 0_u64
     total = 0_u64
     free = 0_u64
     # A locked BitLocker drive is there and has no size.
-    next if LibWintopDisk.GetDiskFreeSpaceExW(root, pointerof(available), pointerof(total), pointerof(free)) == 0
+    next if LibWtopDisk.GetDiskFreeSpaceExW(root, pointerof(available), pointerof(total), pointerof(free)) == 0
     counts = performance(letter)
     list << DiskTotals.new(letter, total, free, counts[0], counts[1], counts[2], counts[3])
   end
@@ -86,13 +86,13 @@ end
 # Bytes read and written, the time idle and the time of asking. Opened with
 # no access at all, which is enough to ask and needs no administrator.
 def performance(letter : String) : {UInt64, UInt64, UInt64, UInt64}
-  handle = LibWintopDisk.CreateFileW(wide("\\\\.\\" + letter + ":"), 0, SHARE_ALL, Pointer(Void).new(0_u64),
+  handle = LibWtopDisk.CreateFileW(wide("\\\\.\\" + letter + ":"), 0, SHARE_ALL, Pointer(Void).new(0_u64),
     OPEN_EXISTING, 0, Pointer(Void).new(0_u64))
   return {0_u64, 0_u64, 0_u64, 0_u64} if handle.address == INVALID_HANDLE
-  defer LibWintopDisk.CloseHandle(handle)
+  defer LibWtopDisk.CloseHandle(handle)
   answer = Pointer(UInt64).malloc(11_u64)
   returned = 0
-  done = LibWintopDisk.DeviceIoControl(handle, IOCTL_DISK_PERFORMANCE, Pointer(Void).new(0_u64), 0,
+  done = LibWtopDisk.DeviceIoControl(handle, IOCTL_DISK_PERFORMANCE, Pointer(Void).new(0_u64), 0,
     answer.as(Void*), 88, pointerof(returned), Pointer(Void).new(0_u64))
   return {0_u64, 0_u64, 0_u64, 0_u64} if done == 0
   {answer[0], answer[1], answer[4], answer[7]}
@@ -103,8 +103,8 @@ end
 pub def adapters : Array(AdapterTotals)
   list = [] of AdapterTotals
   table = Pointer(Void).new(0_u64)
-  return list if LibWintopNetwork.GetIfTable2(pointerof(table)) != 0_u32
-  defer LibWintopNetwork.FreeMibTable(table)
+  return list if LibWtopNetwork.GetIfTable2(pointerof(table)) != 0_u32
+  defer LibWtopNetwork.FreeMibTable(table)
   bytes = table.as(UInt8*)
   count = bytes.as(Pointer(UInt32)).value.to_i32
   count.times do |i|

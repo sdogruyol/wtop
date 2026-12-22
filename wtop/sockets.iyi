@@ -1,13 +1,13 @@
 # The machine's TCP and UDP sockets and the processes they belong to.
 
 @[Unsafe("reads the socket tables through iphlpapi")]
-module wintop/sockets
+module wtop/sockets
 
 import std/int
 import std/text
 
 @[Link("iphlpapi")]
-lib ::LibWintopSockets
+lib ::LibWtopSockets
   fun GetExtendedTcpTable(table : Void*, size : UInt32*, order : Int32, family : UInt32, kind : UInt32, reserved : UInt32) : UInt32
   fun GetExtendedUdpTable(table : Void*, size : UInt32*, order : Int32, family : UInt32, kind : UInt32, reserved : UInt32) : UInt32
 end
@@ -78,9 +78,9 @@ def rows(tcp : Bool, family : UInt32, length : Int32, & : Pointer(UInt8) -> Nil)
     size += 1_u32 << 12
     table = Pointer(UInt8).malloc(size.to_u64)
     status = if tcp
-               LibWintopSockets.GetExtendedTcpTable(table.as(Void*), pointerof(size), 0, family, TCP_OWNER_ALL, 0_u32)
+               LibWtopSockets.GetExtendedTcpTable(table.as(Void*), pointerof(size), 0, family, TCP_OWNER_ALL, 0_u32)
              else
-               LibWintopSockets.GetExtendedUdpTable(table.as(Void*), pointerof(size), 0, family, UDP_OWNER, 0_u32)
+               LibWtopSockets.GetExtendedUdpTable(table.as(Void*), pointerof(size), 0, family, UDP_OWNER, 0_u32)
              end
   end
   return if status != 0_u32

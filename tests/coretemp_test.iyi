@@ -4,10 +4,10 @@ module tests/coretemp_test
 import std/float
 import std/int
 import std/process::{Process}
-import wintop/coretemp::{cpu_temperature}
-import wintop/wide::{wide}
+import wtop/coretemp::{cpu_temperature}
+import wtop/wide::{wide}
 
-lib ::LibWintopSharer
+lib ::LibWtopSharer
   fun CreateFileMappingW(file : Void*, security : Void*, protection : UInt32, high : UInt32, low : UInt32, name : UInt16*) : Void*
   fun MapViewOfFile(mapping : Void*, access : UInt32, high : UInt32, low : UInt32, size : UInt64) : Void*
   fun UnmapViewOfFile(view : Void*) : Int32
@@ -21,12 +21,12 @@ class Area
   @data : Pointer(UInt8)
 
   def initialize(kind : String)
-    @name = "wintop-test-#{Process.pid}-#{kind}"
+    @name = "wtop-test-#{Process.pid}-#{kind}"
     # A page of the paging file, to read and write.
-    @mapping = LibWintopSharer.CreateFileMappingW(
+    @mapping = LibWtopSharer.CreateFileMappingW(
       Pointer(Void).new(0xFFFFFFFFFFFFFFFF_u64), Pointer(Void).new(0_u64), 4_u32, 0_u32, 4740_u32, wide(@name)
     )
-    @data = LibWintopSharer.MapViewOfFile(@mapping, 2_u32, 0_u32, 0_u32, 0_u64).as(Pointer(UInt8))
+    @data = LibWtopSharer.MapViewOfFile(@mapping, 2_u32, 0_u32, 0_u32, 0_u64).as(Pointer(UInt8))
   end
 
   def fill(cores : Int32, processors : Int32, temperatures : Array(Float64), limits : Array(Int32) = [100],
@@ -41,8 +41,8 @@ class Area
   end
 
   def close : Nil
-    LibWintopSharer.UnmapViewOfFile(@data.as(Void*))
-    LibWintopSharer.CloseHandle(@mapping)
+    LibWtopSharer.UnmapViewOfFile(@data.as(Void*))
+    LibWtopSharer.CloseHandle(@mapping)
     nil
   end
 end
@@ -90,6 +90,6 @@ end
 test "the next name is tried when the first has nothing" do
   area = Area.new("older")
   area.fill(1, 1, [44.0])
-  assert_eq 44, cpu_temperature(["wintop-test-nobody", area.name])
+  assert_eq 44, cpu_temperature(["wtop-test-nobody", area.name])
   area.close
 end

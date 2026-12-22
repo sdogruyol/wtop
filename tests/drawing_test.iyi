@@ -1,8 +1,8 @@
 module tests/drawing_test
 
 import itui/src/tui::{Ansi}
-import wintop/drawing::{Screen, Palette, braille, graph, meter, panel, spread}
-import wintop/width::{fit, width_of}
+import wtop/drawing::{Screen, Palette, braille, graph, meter, panel, spread}
+import wtop/width::{fit, width_of}
 
 def plain(lines : Array(String)) : Array(String)
   lines.map { |line| Ansi.strip(line) }
