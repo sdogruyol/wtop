@@ -11,7 +11,10 @@ pub def mark_alone : Nil
   IyiMark.workers = 0_u64
 end
 
-# Hands back the garbage of a sample.
+# The garbage worth a collection, which takes as long for less.
+ENOUGH = 524_288_u64
+
+# Hands back the garbage of a sample, or of a few.
 pub def tidy : Nil
-  GC.collect
+  GC.collect if IyiMark.allocated_since >= ENOUGH
 end
