@@ -1,0 +1,260 @@
+# What Windows says about the machine, read and copied out of its buffers.
+# Everything unchecked in wintop is in this file.
+
+@[Unsafe("reads the system's counters through ntdll, kernel32 and advapi32")]
+module wintop/winapi
+
+import std/int
+
+@[Link("ntdll")]
+lib ::LibWintopNt
+  # The class numbers: 5 is SystemProcessInformation, 8 is
+  # SystemProcessorPerformanceInformation.
+  fun NtQuerySystemInformation(kind : UInt32, info : Void*, length : UInt32, needed : UInt32*) : Int32
+end
+
+lib ::LibWintopKernel
+  struct PerformanceInfo
+    size : UInt32
+    commit_total : UInt64
+    commit_limit : UInt64
+    commit_peak : UInt64
+    physical_total : UInt64
+    physical_available : UInt64
+    system_cache : UInt64
+    kernel_total : UInt64
+    kernel_paged : UInt64
+    kernel_nonpaged : UInt64
+    page_size : UInt64
+    handles : UInt32
+    processes : UInt32
+    threads : UInt32
+  end
+
+  fun K32GetPerformanceInfo(info : PerformanceInfo*, size : UInt32) : Int32
+  fun GetTickCount64 : UInt64
+end
+
+@[Link("advapi32")]
+lib ::LibWintopRegistry
+  fun RegGetValueW(key : Void*, subkey : UInt16*, value : UInt16*, flags : UInt32,
+                   type : UInt32*, data : Void*, size : UInt32*) : Int32
+end
+
+# A logical processor's time since boot, in 100 ns units. *total* includes
+# *idle*.
+pub struct CoreTimes
+  getter idle : UInt64
+  getter total : UInt64
+
+  def initialize(@idle : UInt64, @total : UInt64)
+  end
+end
+
+# A process as the system lists it. *cpu_time* is kernel and user time since
+# it started, in 100 ns units; *memory* is its private working set in bytes,
+# the number Task Manager shows.
+pub struct RawProcess
+  getter pid : UInt64
+  getter name : String
+  getter threads : Int32
+  getter started : UInt64
+  getter cpu_time : UInt64
+  getter memory : UInt64
+
+  def initialize(@pid : UInt64, @name : String, @threads : Int32, @started : UInt64,
+                 @cpu_time : UInt64, @memory : UInt64)
+  end
+end
+
+# Memory, in bytes.
+pub struct MemoryInfo
+  getter total : UInt64
+  getter available : UInt64
+  getter cached : UInt64
+  getter commit : UInt64
+  getter commit_limit : UInt64
+
+  def initialize(@total : UInt64, @available : UInt64, @cached : UInt64, @commit : UInt64, @commit_limit : UInt64)
+  end
+
+  def used : UInt64
+    @available > @total ? 0_u64 : @total - @available
+  end
+end
+
+# A call Windows refused, by name and by the status it answered.
+pub struct NativeError
+  getter call : String
+  getter status : Int32
+
+  def initialize(@call : String, @status : Int32)
+  end
+end
+
+impl Error for NativeError
+  def message : String
+    "#{@call} failed with status #{@status}"
+  end
+end
+
+PROCESS_INFORMATION    =                  5_u32
+PROCESSOR_PERFORMANCE  =                  8_u32
+STATUS_LENGTH_MISMATCH =            -1073741820
+CORE_RECORD            =                     48
+HKEY_LOCAL_MACHINE     = 0xFFFFFFFF80000002_u64
+RRF_RT_REG_SZ          =                  2_u32
+
+# The reader keeps its buffer between samples; the process list is a few
+# hundred kilobytes and is asked for every tick.
+pub class Native
+  @buffer : Pointer(UInt8)
+  @capacity : Int32
+
+  def initialize
+    @capacity = 1 << 20
+    @buffer = Pointer(UInt8).malloc(@capacity.to_u64)
+  end
+
+  # Every process but the idle one, which is the absence of work.
+  def processes : Array(RawProcess) | NativeError
+    length = query(PROCESS_INFORMATION)!
+    list = Array(RawProcess).new(512)
+    offset = 0
+    while offset + 184 <= length
+      record = @buffer + offset
+      pid = word(record, 80)
+      if pid != 0_u64
+        name = utf16(Pointer(UInt16).new(word(record, 64)), (half(record, 56) // 2_u32).to_i32)
+        list << RawProcess.new(
+          pid: pid,
+          name: name.empty? ? "pid #{pid}" : name,
+          threads: half(record, 4, 32).to_i32,
+          started: word(record, 32),
+          cpu_time: word(record, 40) + word(record, 48),
+          memory: word(record, 8)
+        )
+      end
+      step = half(record, 0, 32).to_i32
+      break if step == 0
+      offset += step
+    end
+    list
+  end
+
+  # Every logical processor in this processor group.
+  def cores : Array(CoreTimes) | NativeError
+    length = query(PROCESSOR_PERFORMANCE, CORE_RECORD)!
+    list = Array(CoreTimes).new(length // CORE_RECORD)
+    (length // CORE_RECORD).times do |i|
+      record = @buffer + i * CORE_RECORD
+      # The kernel time counts the idle time in it.
+      list << CoreTimes.new(word(record, 0), word(record, 8) + word(record, 16))
+    end
+    list
+  end
+
+  def memory : MemoryInfo | NativeError
+    info = LibWintopKernel::PerformanceInfo.new
+    size = sizeof(LibWintopKernel::PerformanceInfo).to_u32
+    info.size = size
+    return NativeError.new("GetPerformanceInfo", 0) if LibWintopKernel.K32GetPerformanceInfo(pointerof(info), size) == 0
+    page = info.page_size
+    MemoryInfo.new(
+      total: info.physical_total * page,
+      available: info.physical_available * page,
+      cached: info.system_cache * page,
+      commit: info.commit_total * page,
+      commit_limit: info.commit_limit * page
+    )
+  end
+
+  def uptime_seconds : UInt64
+    LibWintopKernel.GetTickCount64 // 1000_u64
+  end
+
+  # The processor's name as its maker writes it, or "CPU".
+  def cpu_name : String
+    subkey = wide("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0")
+    value = wide("ProcessorNameString")
+    size = 512_u32
+    data = Pointer(UInt16).malloc(256_u64)
+    status = LibWintopRegistry.RegGetValueW(Pointer(Void).new(HKEY_LOCAL_MACHINE), subkey, value,
+      RRF_RT_REG_SZ, Pointer(UInt32).new(0_u64), data.as(Void*), pointerof(size))
+    return "CPU" if status != 0
+    # The size counts the closing zero.
+    count = (size // 2_u32).to_i32 - 1
+    count > 0 ? utf16(data, count) : "CPU"
+  end
+
+  # Fills the buffer, growing it until the answer fits, and answers how many
+  # bytes of it are the answer's. The processors' class refuses a length
+  # that is not a whole number of its records.
+  private def query(kind : UInt32, record : Int32 = 1) : Int32 | NativeError
+    needed = 0_u32
+    8.times do
+      length = @capacity - @capacity % record
+      status = LibWintopNt.NtQuerySystemInformation(kind, @buffer.as(Void*), length.to_u32, pointerof(needed))
+      return needed.to_i32 if status >= 0
+      return NativeError.new("NtQuerySystemInformation", status) if status != STATUS_LENGTH_MISMATCH
+      # Processes start between the two calls, so more than was asked for.
+      @capacity = needed.to_i32 + (1 << 18)
+      @buffer = Pointer(UInt8).malloc(@capacity.to_u64)
+    end
+    NativeError.new("NtQuerySystemInformation", STATUS_LENGTH_MISMATCH)
+  end
+
+  private def word(record : Pointer(UInt8), at : Int32) : UInt64
+    (record + at).as(Pointer(UInt64)).value
+  end
+
+  private def half(record : Pointer(UInt8), at : Int32, bits : Int32 = 16) : UInt32
+    if bits == 32
+      (record + at).as(Pointer(UInt32)).value
+    else
+      (record + at).as(Pointer(UInt16)).value.to_u32
+    end
+  end
+
+  private def wide(text : String) : Pointer(UInt16)
+    units = Pointer(UInt16).malloc((text.bytesize + 1).to_u64)
+    text.bytesize.times { |i| units[i] = text.byte_at(i).to_u16 }
+    units[text.bytesize] = 0_u16
+    units
+  end
+
+  # UTF-16 as UTF-8; half a surrogate pair is U+FFFD.
+  private def utf16(units : Pointer(UInt16), count : Int32) : String
+    bytes = Array(UInt8).new(count)
+    i = 0
+    while i < count
+      code = units[i].to_i32
+      i += 1
+      if code >= 0xD800 && code <= 0xDFFF
+        low = i < count ? units[i].to_i32 : 0
+        if code <= 0xDBFF && low >= 0xDC00 && low <= 0xDFFF
+          code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
+          i += 1
+        else
+          code = 0xFFFD
+        end
+      end
+      put_utf8(bytes, code)
+    end
+    String.new(bytes)
+  end
+
+  private def put_utf8(bytes : Array(UInt8), code : Int32) : Nil
+    if code < 0x80
+      bytes << code.to_u8
+    elsif code < 0x800
+      bytes << (0xC0 | (code >> 6)).to_u8 << (0x80 | (code & 0x3F)).to_u8
+    elsif code < 0x10000
+      bytes << (0xE0 | (code >> 12)).to_u8 << (0x80 | ((code >> 6) & 0x3F)).to_u8 << (0x80 | (code & 0x3F)).to_u8
+    else
+      bytes << (0xF0 | (code >> 18)).to_u8 << (0x80 | ((code >> 12) & 0x3F)).to_u8
+      bytes << (0x80 | ((code >> 6) & 0x3F)).to_u8 << (0x80 | (code & 0x3F)).to_u8
+    end
+    nil
+  end
+end
