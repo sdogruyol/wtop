@@ -26,7 +26,8 @@ def machine(cores : Int32, disks : Int32, gpu : Bool) : Snapshot
     time: 0_u64, uptime: 9_999_999_u64, cpu: 100.0, mhz: 5800, cores: loads,
     memory: MemoryInfo.new(GIB * 1024_u64, 0_u64, GIB * 1000_u64, GIB * 1000_u64, GIB * 1000_u64), processes: rows,
     disks: drives, network: NetworkRow.new("An adapter with quite a long name", 9.9e14, 9.9e14),
-    gpu: gpu ? GpuInfo.new("A graphics card with a long name", 100.0, GIB * 1000_u64, GIB * 1000_u64, 100, 600) : nil
+    gpu: gpu ? GpuInfo.new("A graphics card with a long name", 100.0, GIB * 1000_u64, GIB * 1000_u64, 100, 600) : nil,
+    temperature: gpu ? 100 : 0
   )
 end
 
@@ -63,6 +64,15 @@ end
 
 def text(columns : Int32, rows : Int32) : String
   frame(State.new(machine(4, 1, true), "CPU"), columns, rows).map { |line| Ansi.strip(line) }.join("\n")
+end
+
+test "the processor's temperature shows where it is known" do
+  assert text(120, 30).includes?("5.80 GHz  100 °C")
+  # Where there is less room the memory stays, then the temperature.
+  assert text(80, 24).includes?("5.80 GHz  100 °C ")
+  assert text(50, 14).includes?("memory 100.0%")
+  cold = frame(State.new(machine(4, 1, false), "CPU"), 120, 30).map { |line| Ansi.strip(line) }.join("\n")
+  assert !cold.includes?("°C")
 end
 
 test "a narrow terminal keeps the memory, on the first line" do

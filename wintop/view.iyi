@@ -9,7 +9,7 @@ import std/text
 import wintop/counters::{GpuInfo}
 import wintop/drawing::*
 import wintop/monitor::{Grouping, Heading, Line, Place, State, SortKey}
-import wintop/sampling::{DiskRow, ProcessRow}
+import wintop/sampling::{DiskRow, ProcessRow, Snapshot}
 import itui/src/tui::{Ansi, Color, HelpBar, KeyBinding}
 
 pub MIN_COLUMNS = 50
@@ -132,11 +132,10 @@ def cpu_panel(state : State, width : Int32, height : Int32) : Array(String)
   plot = graph(loads, room, tall - 1)
 
   memory = snapshot.memory
-  total = paint("#{percent(snapshot.cpu)}%", Palette.load(snapshot.cpu), true)
-  total += paint(sprintf("  %.2f GHz", snapshot.mhz.to_f64 / 1000.0), Palette.dim) if snapshot.mhz > 0
   rest = "#{snapshot.processes.size} processes"
   # Without the panels beside the table this is where memory is shown.
   rest = "memory #{percent(part(memory.used, memory.total))}%" if width < SIDE_FROM
+  total = processor_line(snapshot, room - rest.size - 1)
   lines = [] of String
   tall.times do |i|
     left = i == 0 ? spread(total, paint(rest, Palette.dim), room) : plot[i - 1]
@@ -144,6 +143,18 @@ def cpu_panel(state : State, width : Int32, height : Int32) : Array(String)
   end
   note = state.paused ? "#{state.seconds_ago} s ago" : "up #{uptime_text(snapshot.uptime)} ─ #{state.interval} ms"
   panel(state.cpu_name.strip, note, lines, width, height, state.paused ? Palette.warning : Palette.cpu)
+end
+
+# The load, and of the speed and the temperature what is known and fits in
+# *room*: the speed goes first.
+def processor_line(snapshot : Snapshot, room : Int32) : String
+  load = "#{percent(snapshot.cpu)}%"
+  speed = snapshot.mhz > 0 ? sprintf("  %.2f GHz", snapshot.mhz.to_f64 / 1000.0) : ""
+  heat = snapshot.temperature > 0 ? "  #{snapshot.temperature} °C" : ""
+  speed = "" if load.size + speed.size + heat.size > room
+  heat = "" if load.size + heat.size > room
+  paint(load, Palette.load(snapshot.cpu), true) + paint(speed, Palette.dim) +
+    paint(heat, Palette.heat(snapshot.temperature))
 end
 
 # The processors in as many columns as they need, each with the widest meter

@@ -63,6 +63,11 @@ pub struct Palette
     end
   end
 
+  # Dim up to 60 °C, then the colours of a load, red from 95 °C.
+  def self.heat(degrees : Int32) : Color
+    degrees < 60 ? dim : load(50.0 + (degrees - 60).to_f64 * 50.0 / 35.0)
+  end
+
   private def self.blend(r0 : Int32, g0 : Int32, b0 : Int32, r1 : Int32, g1 : Int32, b1 : Int32, t : Float64) : Color
     Color.rgb(step(r0, r1, t), step(g0, g1, t), step(b0, b1, t))
   end

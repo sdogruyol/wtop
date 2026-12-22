@@ -1,0 +1,95 @@
+@[Unsafe("shares memory laid out as Core Temp's")]
+module tests/coretemp_test
+
+import std/float
+import std/int
+import std/process::{Process}
+import wintop/coretemp::{cpu_temperature}
+import wintop/wide::{wide}
+
+lib ::LibWintopSharer
+  fun CreateFileMappingW(file : Void*, security : Void*, protection : UInt32, high : UInt32, low : UInt32, name : UInt16*) : Void*
+  fun MapViewOfFile(mapping : Void*, access : UInt32, high : UInt32, low : UInt32, size : UInt64) : Void*
+  fun UnmapViewOfFile(view : Void*) : Int32
+  fun CloseHandle(handle : Void*) : Int32
+end
+
+# What Core Temp would share, under a name of this run's own.
+class Area
+  getter name : String
+  @mapping : Pointer(Void)
+  @data : Pointer(UInt8)
+
+  def initialize(kind : String)
+    @name = "wintop-test-#{Process.pid}-#{kind}"
+    # A page of the paging file, to read and write.
+    @mapping = LibWintopSharer.CreateFileMappingW(
+      Pointer(Void).new(0xFFFFFFFFFFFFFFFF_u64), Pointer(Void).new(0_u64), 4_u32, 0_u32, 4740_u32, wide(@name)
+    )
+    @data = LibWintopSharer.MapViewOfFile(@mapping, 2_u32, 0_u32, 0_u32, 0_u64).as(Pointer(UInt8))
+  end
+
+  def fill(cores : Int32, processors : Int32, temperatures : Array(Float64), limits : Array(Int32) = [100],
+           fahrenheit : Bool = false, below_limit : Bool = false) : Nil
+    limits.each_with_index { |limit, i| (@data + 1024 + i * 4).as(Pointer(UInt32)).value = limit.to_u32 }
+    (@data + 1536).as(Pointer(UInt32)).value = cores.to_u32
+    (@data + 1540).as(Pointer(UInt32)).value = processors.to_u32
+    temperatures.each_with_index { |degrees, i| (@data + 1544 + i * 4).as(Pointer(Float32)).value = degrees.to_f32 }
+    @data[2684] = fahrenheit ? 1_u8 : 0_u8
+    @data[2685] = below_limit ? 1_u8 : 0_u8
+    nil
+  end
+
+  def close : Nil
+    LibWintopSharer.UnmapViewOfFile(@data.as(Void*))
+    LibWintopSharer.CloseHandle(@mapping)
+    nil
+  end
+end
+
+test "the temperature is the hottest core's" do
+  area = Area.new("cores")
+  # The fifth is no core's, but left over.
+  area.fill(4, 1, [41.0, 55.6, 48.0, 39.0, 90.0])
+  assert_eq 56, cpu_temperature([area.name])
+  area.close
+end
+
+test "Fahrenheit, and degrees below the limit, come out in Celsius" do
+  area = Area.new("units")
+  area.fill(2, 1, [122.0, 140.0], fahrenheit: true)
+  assert_eq 60, cpu_temperature([area.name])
+  area.fill(2, 1, [45.0, 60.0], below_limit: true)
+  assert_eq 55, cpu_temperature([area.name])
+  area.fill(2, 1, [90.0, 108.0], fahrenheit: true, below_limit: true)
+  assert_eq 50, cpu_temperature([area.name])
+  # Each processor has its own limit.
+  area.fill(2, 2, [50.0, 50.0, 20.0, 30.0], [100, 90], below_limit: true)
+  assert_eq 70, cpu_temperature([area.name])
+  area.close
+end
+
+test "the temperature goes when Core Temp does" do
+  area = Area.new("gone")
+  area.fill(1, 1, [50.0])
+  assert_eq 50, cpu_temperature([area.name])
+  area.close
+  assert_eq 0, cpu_temperature([area.name])
+end
+
+test "an area with nonsense in it is not a temperature" do
+  area = Area.new("nonsense")
+  assert_eq 0, cpu_temperature([area.name])
+  area.fill(100_000, 100_000, [50.0])
+  assert_eq 0, cpu_temperature([area.name])
+  area.fill(2, 1, [1.0e30, -40.0])
+  assert_eq 0, cpu_temperature([area.name])
+  area.close
+end
+
+test "the next name is tried when the first has nothing" do
+  area = Area.new("older")
+  area.fill(1, 1, [44.0])
+  assert_eq 44, cpu_temperature(["wintop-test-nobody", area.name])
+  area.close
+end

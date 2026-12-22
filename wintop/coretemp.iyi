@@ -1,0 +1,80 @@
+# The processor's temperature, from Core Temp while it runs. Reading the
+# sensor itself takes a driver, and the thermal zone Windows offers without
+# one is on many boards a number that never moves.
+
+@[Unsafe("reads the memory Core Temp shares with other programs")]
+module wintop/coretemp
+
+import std/float
+import std/int
+import wintop/wide::{wide}
+
+lib ::LibWintopSharing
+  fun OpenFileMappingW(access : UInt32, inherit : Int32, name : UInt16*) : Void*
+  fun MapViewOfFile(mapping : Void*, access : UInt32, high : UInt32, low : UInt32, size : UInt64) : Void*
+  fun UnmapViewOfFile(view : Void*) : Int32
+  fun CloseHandle(handle : Void*) : Int32
+end
+
+READ_VIEW = 4_u32 # FILE_MAP_READ
+
+# The current name and the old one, for this session and for all of them. The
+# old layout is the beginning of the current one.
+AREAS = [
+  "CoreTempMappingObjectEx", "Global\\CoreTempMappingObjectEx",
+  "CoreTempMappingObject", "Global\\CoreTempMappingObject",
+]
+
+# Where the fields used here are in CoreTempSharedDataEx:
+# https://alcpu.com/CoreTemp/developers.html
+LIMITS       = 1024 # uiTjMax, one for each processor
+CORES        = 1536 # uiCoreCnt, in each processor
+PROCESSORS   = 1540 # uiCPUCnt
+TEMPERATURES = 1544 # fTemp, one for each core
+FAHRENHEIT   = 2684 # ucFahrenheit
+BELOW_LIMIT  = 2685 # ucDeltaToTjMax
+MOST_CORES   =  256
+MOST_LIMITS  =  128
+
+# The hottest core in °C, or 0 when no area is there to say. The area is
+# opened anew each time: one kept open would outlive Core Temp, and go on
+# showing the last temperature it wrote.
+pub def cpu_temperature(areas : Array(String) = AREAS) : Int32
+  areas.each do |area|
+    mapping = LibWintopSharing.OpenFileMappingW(READ_VIEW, 0, wide(area))
+    next if mapping.address == 0_u64
+    view = LibWintopSharing.MapViewOfFile(mapping, READ_VIEW, 0_u32, 0_u32, 0_u64)
+    found = 0
+    if view.address != 0_u64
+      found = hottest(view.as(Pointer(UInt8)))
+      LibWintopSharing.UnmapViewOfFile(view)
+    end
+    LibWintopSharing.CloseHandle(mapping)
+    return found if found > 0
+  end
+  0
+end
+
+def hottest(data : Pointer(UInt8)) : Int32
+  cores = (data + CORES).as(Pointer(UInt32)).value
+  processors = (data + PROCESSORS).as(Pointer(UInt32)).value
+  return 0 if cores == 0_u32 || cores > MOST_CORES.to_u32
+  return 0 if processors == 0_u32 || processors > MOST_LIMITS.to_u32
+  return 0 if cores * processors > MOST_CORES.to_u32
+
+  fahrenheit = data[FAHRENHEIT] != 0_u8
+  below_limit = data[BELOW_LIMIT] != 0_u8
+  top = 0.0
+  (cores * processors).to_i32.times do |i|
+    degrees = (data + TEMPERATURES + i * 4).as(Pointer(Float32)).value.to_f64
+    if below_limit
+      limit = (data + LIMITS + i // cores.to_i32 * 4).as(Pointer(UInt32)).value.to_f64
+      degrees = limit - (fahrenheit ? degrees * 5.0 / 9.0 : degrees)
+    elsif fahrenheit
+      degrees = (degrees - 32.0) * 5.0 / 9.0
+    end
+    # Core Temp may be writing just now; what no processor reaches is not one.
+    top = degrees if degrees > top && degrees < 150.0
+  end
+  top.round.to_i
+end

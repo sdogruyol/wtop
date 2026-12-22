@@ -53,14 +53,17 @@ The sorting, the view and the interval are kept in `%APPDATA%\wintop\settings`.
 - I/O is everything a process reads and writes: disks, network and pipes.
 - GPU load is that of the busiest engine. Temperature and power are shown for
   NVIDIA cards.
+- The processor's temperature is that of its hottest core, and is shown while
+  [Core Temp](https://www.alcpu.com/CoreTemp/) runs: Windows has no reading of
+  its own that can be trusted, and the sensor takes a driver to read.
 - The network is the sum of the hardware adapters; a VPN's traffic is counted
   on the adapter that carries it.
 
 ## Layout
 
 - `wintop.iyi`: the options and the event loop
-- `wintop/winapi.iyi`, `devices.iyi`, `counters.iyi`, `wide.iyi`: the Windows
-  calls, and the only `@[Unsafe]` modules
+- `wintop/winapi.iyi`, `devices.iyi`, `counters.iyi`, `coretemp.iyi`,
+  `wide.iyi`: the Windows calls, and the only `@[Unsafe]` modules
 - `wintop/sampling.iyi`: percentages and rates from two readings
 - `wintop/monitor.iyi`: sorting, grouping, history, cursor, keys
 - `wintop/drawing.iyi`: braille graphs, meters, panels, the screen
