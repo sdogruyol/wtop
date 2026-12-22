@@ -3,8 +3,10 @@ module wintop/monitor
 
 import std/int
 import std/text
+import std/traits
 import wintop/counters::{GpuInfo}
 import wintop/sampling::{Snapshot, ProcessRow}
+import wintop/sockets::{Socket}
 import wintop/winapi::{ProcessDetails}
 import itui/src/tui::{KeyEvent, KeyKind}
 
@@ -115,6 +117,9 @@ pub class State
   @back : Int32?
   @described : ProcessRow?
   @details : ProcessDetails
+  # Each process's sockets, and the sample they were asked for with.
+  @sockets : Hash(UInt64, Array(Socket))
+  @sockets_at : UInt64?
 
   def initialize(snapshot : Snapshot, @cpu_name : String)
     @lines = [] of Line
@@ -138,6 +143,8 @@ pub class State
     @back = nil
     @described = nil
     @details = ProcessDetails.new("", "", "")
+    @sockets = Hash(UInt64, Array(Socket)).new
+    @sockets_at = nil
     arrange
   end
 
@@ -249,6 +256,63 @@ pub class State
   # The subject's details, empty until they have been asked for.
   def details : ProcessDetails
     undescribed.is_a?(ProcessRow) ? ProcessDetails.new("", "", "") : @details
+  end
+
+  # Whether the screen shows sockets, and has none as new as the last sample.
+  # Those of the past are not kept.
+  def unconnected? : Bool
+    (@detailing || by_port?) && @sockets_at != @past[@past.size - 1].time
+  end
+
+  def connect(list : Array(Socket)) : Nil
+    @sockets_at = @past[@past.size - 1].time
+    @sockets = Hash(UInt64, Array(Socket)).new
+    list.each do |socket|
+      mine = @sockets[socket.pid]?
+      if mine.is_a?(Array(Socket))
+        mine << socket
+      else
+        @sockets[socket.pid] = [socket]
+      end
+    end
+    arrange if by_port?
+    nil
+  end
+
+  # The ports a line's processes have open, lowest first.
+  def ports(line : Line, tcp : Bool) : Array(Int32)
+    list = [] of Int32
+    line.members.each do |row|
+      sockets_of(row).each { |socket| list << socket.port if socket.open? && socket.tcp == tcp && !list.includes?(socket.port) }
+    end
+    list.sort_in_place { |a, b| a <=> b }
+    list
+  end
+
+  # Whom a line's processes are connected to, and how many times, most first.
+  def peers(line : Line) : Array({String, Int32})
+    counts = Hash(String, Int32).new
+    line.members.each do |row|
+      sockets_of(row).each { |socket| counts[socket.remote] = (counts[socket.remote]? || 0) + 1 unless socket.open? }
+    end
+    list = [] of {String, Int32}
+    counts.each { |remote, count| list << {remote, count} }
+    list.sort_in_place { |a, b| a[1] == b[1] ? a[0] <=> b[0] : b[1] <=> a[1] }
+    list
+  end
+
+  private def sockets_of(row : ProcessRow) : Array(Socket)
+    @sockets[row.pid]? || [] of Socket
+  end
+
+  # Whether the filter is a port, ":8080", or ":" for any.
+  def by_port? : Bool
+    @filter.starts_with?(":")
+  end
+
+  private def at_port?(row : ProcessRow) : Bool
+    wanted = @filter[1, @filter.size - 1].strip
+    sockets_of(row).any? { |socket| socket.open? && (wanted.empty? || socket.port.to_s == wanted) }
   end
 
   # The name of process *pid* in the sample on the screen, or "".
@@ -492,7 +556,7 @@ pub class State
     wanted = @filter.downcase
     rows = snapshot.processes
     if !wanted.empty?
-      rows = rows.select { |row| row.name.downcase.includes?(wanted) || row.pid.to_s.starts_with?(wanted) }
+      rows = by_port? ? rows.select { |row| at_port?(row) } : rows.select { |row| row.name.downcase.includes?(wanted) || row.pid.to_s.starts_with?(wanted) }
     end
     lines = [] of Line
     if @grouping == Grouping::Program

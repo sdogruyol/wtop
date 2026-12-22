@@ -4,6 +4,7 @@ import itui/src/tui::{Ansi, KeyEvent}
 import wintop/counters::{GpuInfo}
 import wintop/monitor::{State}
 import wintop/sampling::{DiskRow, NetworkRow, ProcessRow, Snapshot}
+import wintop/sockets::{Socket}
 import wintop/view::{frame}
 import wintop/width::{width_of}
 import wintop/winapi::{MemoryInfo}
@@ -32,15 +33,23 @@ def machine(cores : Int32, disks : Int32, gpu : Bool) : Snapshot
   )
 end
 
+# A process with more ports and connections than any line holds.
+BUSY = begin
+  list = [] of Socket
+  60.times { |i| list << Socket.new(320_u64, i % 2 == 0, 10_000 + i, i % 3 == 0 ? "[2001:db8:1:2:3:4:5:#{i}]:443" : "") }
+  list
+end
+
 SIZES = [{50, 14}, {83, 20}, {84, 14}, {84, 24}, {100, 30}, {137, 41}, {240, 70}, {40, 10}, {10, 3}]
 
 # Every size with every way of looking, each line as wide as the terminal.
 def holds(cores : Int32, disks : Int32, gpu : Bool) : Nil
   taken = machine(cores, disks, gpu)
-  ["", "g", "e", "\r", "g\r", "x", "gx", "fname", "f微信", "f微信\r\r", "f", "?", " ", "ne\e[F"].each do |keys|
+  ["", "g", "e", "\r", "g\r", "x", "gx", "fname", "f微信", "f:", "f微信\r\r", "f", "?", " ", "ne\e[F"].each do |keys|
     state = State.new(taken, "A processor with quite a long name indeed @ 3.00GHz")
     state.update(taken)
     KeyEvent.parse_all(keys).each { |key| state.press(key) }
+    state.connect(BUSY) if state.unconnected?
     SIZES.each do |size|
       lines = frame(state, size[0], size[1])
       assert_eq size[1], lines.size, "#{size} after #{keys.inspect}"

@@ -19,8 +19,10 @@ pub MIN_ROWS    = 14
 # The narrowest terminal with room for the panels beside the processes.
 SIDE_FROM = 84
 
-# The rows of the details panel, and the fewest left to the processes.
+# The rows of the details panel, with the sockets and without, and the
+# fewest left to the processes.
 DETAILS_HEIGHT = 8
+SOCKETS_HEIGHT = 2
 LEAST_TABLE    = 7
 
 KEYS = [
@@ -32,7 +34,7 @@ KEYS = [
   {"r", "reverse the order"},
   {"g", "one line for each program"},
   {"e", "processes as a tree"},
-  {"f  /", "filter by name or pid"},
+  {"f  /", "filter by name, pid or port, as :8080"},
   {"Enter", "details of the process"},
   {"x  Delete", "end it, after asking"},
   {"Space", "hold the picture still"},
@@ -300,8 +302,10 @@ end
 def processes(state : State, width : Int32, height : Int32, left : Int32, top : Int32) : Array(String)
   subject = state.subject
   if subject.is_a?(ProcessRow) && height >= DETAILS_HEIGHT + LEAST_TABLE
-    lines = details_panel(state, subject, width, DETAILS_HEIGHT)
-    process_panel(state, width, height - DETAILS_HEIGHT, left, top + DETAILS_HEIGHT).each { |line| lines << line }
+    tall = DETAILS_HEIGHT
+    tall += SOCKETS_HEIGHT if height >= DETAILS_HEIGHT + SOCKETS_HEIGHT + LEAST_TABLE
+    lines = details_panel(state, subject, width, tall)
+    process_panel(state, width, height - tall, left, top + tall).each { |line| lines << line }
     return lines
   end
   process_panel(state, width, height, left, top)
@@ -356,7 +360,7 @@ def process_line(state : State, line : Line, columns : Array(Column)) : String
     case column.key
     in Nil              then little_graph(state.trail(line, width * 2), width)
     in SortKey::Pid     then paint(right(line.members.size > 1 ? "" : row.pid.to_s, width), Palette.dim)
-    in SortKey::Name    then name_cell(line, width)
+    in SortKey::Name    then name_cell(state, line, width)
     in SortKey::Threads then paint(right(row.threads.to_s, width), Palette.dim)
     in SortKey::Memory  then right(size_text(row.memory), width)
     in SortKey::Io      then quiet(rate_text(row.io), row.io < 1.0, width)
@@ -373,10 +377,15 @@ def quiet(text : String, quiet : Bool, width : Int32) : String
   paint(right(text, width), quiet ? Palette.empty : Palette.text)
 end
 
-def name_cell(line : Line, width : Int32) : String
+def name_cell(state : State, line : Line, width : Int32) : String
   count = line.members.size > 1 ? " ×#{line.members.size}" : ""
   branch = line.branch.size > width // 2 ? "… " : line.branch
   name = cut(plain(line.row.name), width - branch.size - count.size)
+  # Looking for a port, the ports are what to see.
+  if state.by_port?
+    open = state.ports(line, true) + state.ports(line, false).reject { |port| state.ports(line, true).includes?(port) }
+    count += "  " + cut(open.map { |port| ":#{port}" }.join(" "), width - branch.size - width_of(name) - count.size - 2)
+  end
   fit(paint(branch, Palette.empty) + name + paint(count, Palette.dim), width)
 end
 
@@ -405,6 +414,10 @@ def details_panel(state : State, row : ProcessRow, width : Int32, height : Int32
   line = Line.new(row, [row])
   current = state.current
   line = current if current.is_a?(Line)
+  if height > DETAILS_HEIGHT
+    lines << fact("ports", ports_text(state, line), inner, "none open")
+    lines << fact("talks to", peers_text(state, line), inner, "nobody")
+  end
   history = state.trail(line, inner * 2)
   most = 0.0
   history.each { |value| most = value if value > most }
@@ -412,8 +425,27 @@ def details_panel(state : State, row : ProcessRow, width : Int32, height : Int32
   panel("#{plain(row.name)} (#{row.pid})", "CPU peak #{percent(most)}%", lines, width, height, Palette.memory)
 end
 
-def fact(label : String, text : String, width : Int32) : String
-  known = text.empty? ? "not known" : plain(text)
+# "tcp 80 443  udp 5353"
+def ports_text(state : State, line : Line) : String
+  parts = [] of String
+  tcp = state.ports(line, true)
+  udp = state.ports(line, false)
+  parts << "tcp #{tcp.map { |port| port.to_s }.join(" ")}" unless tcp.empty?
+  parts << "udp #{udp.map { |port| port.to_s }.join(" ")}" unless udp.empty?
+  parts.join("  ")
+end
+
+# "2: 1.2.3.4:443 ×2", the count of connections first.
+def peers_text(state : State, line : Line) : String
+  peers = state.peers(line)
+  return "" if peers.empty?
+  total = 0
+  peers.each { |peer| total += peer[1] }
+  "#{total}: " + peers.map { |peer| peer[1] > 1 ? "#{peer[0]} ×#{peer[1]}" : peer[0] }.join("  ")
+end
+
+def fact(label : String, text : String, width : Int32, nothing : String = "not known") : String
+  known = text.empty? ? nothing : plain(text)
   paint(fit(label, 9), Palette.dim) + fit(known, width - 9)
 end
 

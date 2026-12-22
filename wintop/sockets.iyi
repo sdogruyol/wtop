@@ -1,0 +1,125 @@
+# The machine's TCP and UDP sockets and the processes they belong to.
+
+@[Unsafe("reads the socket tables through iphlpapi")]
+module wintop/sockets
+
+import std/int
+import std/text
+
+@[Link("iphlpapi")]
+lib ::LibWintopSockets
+  fun GetExtendedTcpTable(table : Void*, size : UInt32*, order : Int32, family : UInt32, kind : UInt32, reserved : UInt32) : UInt32
+  fun GetExtendedUdpTable(table : Void*, size : UInt32*, order : Int32, family : UInt32, kind : UInt32, reserved : UInt32) : UInt32
+end
+
+# One end of a connection, or a port waiting for one. *remote* is the other
+# end, "" when there is none.
+pub struct Socket
+  getter pid : UInt64
+  getter tcp : Bool
+  getter port : Int32
+  getter remote : String
+
+  def initialize(@pid : UInt64, @tcp : Bool, @port : Int32, @remote : String)
+  end
+
+  # Whether others can come to it: a TCP port that listens, or any UDP one.
+  def open? : Bool
+    @remote.empty?
+  end
+end
+
+IPV4          =   2_u32
+IPV6          =  23_u32
+TCP_OWNER_ALL =   5_u32 # TCP_TABLE_OWNER_PID_ALL
+UDP_OWNER     =   1_u32 # UDP_TABLE_OWNER_PID
+TOO_SMALL     = 122_u32 # ERROR_INSUFFICIENT_BUFFER
+LISTENING     =   2_u32
+ESTABLISHED   =   5_u32
+
+# Every listening or connected TCP socket and every UDP one. Those being
+# opened or closed are left out.
+pub def sockets : Array(Socket)
+  list = [] of Socket
+  # The state, both addresses and ports, the pid: how they lie in a row
+  # depends on the family.
+  rows(true, IPV4, 24) do |row|
+    connection(list, number(row, 0), number(row, 20), number(row, 8), number(row, 16), row + 12, IPV4)
+  end
+  rows(true, IPV6, 56) do |row|
+    connection(list, number(row, 48), number(row, 52), number(row, 20), number(row, 44), row + 24, IPV6)
+  end
+  rows(false, IPV4, 12) { |row| list << Socket.new(number(row, 8).to_u64, false, port_of(number(row, 4)), "") }
+  rows(false, IPV6, 28) { |row| list << Socket.new(number(row, 24).to_u64, false, port_of(number(row, 20)), "") }
+  list
+end
+
+def connection(list : Array(Socket), state : UInt32, pid : UInt32, port : UInt32, far_port : UInt32,
+               far : Pointer(UInt8), family : UInt32) : Nil
+  if state == LISTENING
+    list << Socket.new(pid.to_u64, true, port_of(port), "")
+  elsif state == ESTABLISHED
+    bytes = [] of UInt8
+    (family == IPV4 ? 4 : 16).times { |i| bytes << far[i] }
+    address = address_text(bytes)
+    address = "[#{address}]" if address.includes?(":")
+    list << Socket.new(pid.to_u64, true, port_of(port), "#{address}:#{port_of(far_port)}")
+  end
+  nil
+end
+
+def rows(tcp : Bool, family : UInt32, length : Int32, & : Pointer(UInt8) -> Nil) : Nil
+  size = 1_u32 << 16
+  table = Pointer(UInt8).new(0_u64)
+  status = TOO_SMALL
+  # The table may grow between two calls.
+  5.times do
+    break if status != TOO_SMALL
+    size += 1_u32 << 12
+    table = Pointer(UInt8).malloc(size.to_u64)
+    status = if tcp
+               LibWintopSockets.GetExtendedTcpTable(table.as(Void*), pointerof(size), 0, family, TCP_OWNER_ALL, 0_u32)
+             else
+               LibWintopSockets.GetExtendedUdpTable(table.as(Void*), pointerof(size), 0, family, UDP_OWNER, 0_u32)
+             end
+  end
+  return if status != 0_u32
+  number(table, 0).to_i32.times { |i| yield table + 4 + i * length }
+  nil
+end
+
+def number(row : Pointer(UInt8), at : Int32) : UInt32
+  (row + at).as(Pointer(UInt32)).value
+end
+
+# A port's two bytes come in the network's order.
+def port_of(raw : UInt32) : Int32
+  (((raw & 0xFF_u32) << 8) | ((raw >> 8) & 0xFF_u32)).to_i32
+end
+
+# Four bytes as 1.2.3.4, sixteen as RFC 5952 writes them: the longest run of
+# zeros as ::, and an IPv4 address in IPv6 clothes as itself.
+pub def address_text(bytes : Array(UInt8)) : String
+  return bytes.map { |byte| byte.to_s }.join(".") if bytes.size == 4
+  groups = [] of Int32
+  8.times { |i| groups << ((bytes[i * 2].to_i32 << 8) | bytes[i * 2 + 1].to_i32) }
+  if groups[5] == 0xFFFF && groups[0, 5].all? { |group| group == 0 }
+    return address_text(bytes[12, 4])
+  end
+  from = -1
+  most = 1
+  8.times do |i|
+    run = 0
+    while i + run < 8 && groups[i + run] == 0
+      run += 1
+    end
+    if run > most
+      most = run
+      from = i
+    end
+  end
+  return groups.map { |group| group.to_s(16) }.join(":") if from < 0
+  head = groups[0, from].map { |group| group.to_s(16) }.join(":")
+  tail = groups[from + most, 8 - from - most].map { |group| group.to_s(16) }.join(":")
+  head + "::" + tail
+end

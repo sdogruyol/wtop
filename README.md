@@ -9,6 +9,8 @@ A resource monitor for the Windows terminal, in the manner of btop, written in
 - One line for each program, or the processes as a tree.
 - The last 300 samples are kept whole. Go back to the moment of a spike and
   see which process it was.
+- Which process has a port open: filter by `:8080`. The details of a process
+  tell its ports and whom it is connected to.
 - One exe, no administrator rights, no configuration to write.
 
 ## Running
@@ -35,8 +37,8 @@ iyi build --release wintop.iyi -o wintop.exe
 | `r` | reverse the order |
 | `g` | one line for each program |
 | `e` | the processes as a tree |
-| `f` or `/` | filter by name or pid; `Enter` keeps it, `Esc` clears it |
-| `Enter` | details: path, command line, user, parent, CPU graph |
+| `f` or `/` | filter by name, by pid, or by open port as `:8080` (`:` alone for any); `Enter` keeps it, `Esc` clears it |
+| `Enter` | details: path, command line, user, parent, ports, connections, CPU graph |
 | `x` or `Delete` | end the process, or all of the program, after asking; unsaved work is lost |
 | `Space` | hold the picture still |
 | `[` `]` | go back and forward in time |
@@ -58,6 +60,7 @@ The sorting, the view and the interval are kept in `%APPDATA%\wintop\settings`.
   its own that can be trusted, and the sensor takes a driver to read.
 - The processor's power is that of the whole package, as the processor itself
   meters it. It is left out where Windows has no such meter.
+- Ports and connections are those of now, also while looking at the past.
 - The network is the sum of the hardware adapters; a VPN's traffic is counted
   on the adapter that carries it.
 
@@ -65,7 +68,7 @@ The sorting, the view and the interval are kept in `%APPDATA%\wintop\settings`.
 
 - `wintop.iyi`: the options and the event loop
 - `wintop/winapi.iyi`, `devices.iyi`, `counters.iyi`, `coretemp.iyi`,
-  `wide.iyi`: the Windows calls, and the only `@[Unsafe]` modules
+  `sockets.iyi`, `wide.iyi`: the Windows calls, and the only `@[Unsafe]` modules
 - `wintop/sampling.iyi`: percentages and rates from two readings
 - `wintop/monitor.iyi`: sorting, grouping, history, cursor, keys
 - `wintop/drawing.iyi`: braille graphs, meters, panels, the screen

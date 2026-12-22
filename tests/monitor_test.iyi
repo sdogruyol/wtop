@@ -5,6 +5,7 @@ import wintop/counters::{GpuInfo}
 import wintop/monitor::{Grouping, Heading, Place, State, SortKey}
 import wintop/sampling::{DiskRow, NetworkRow, Snapshot, ProcessRow}
 import wintop/view::{frame, rate_text, size_text, uptime_text}
+import wintop/sockets::{Socket}
 import wintop/winapi::{MemoryInfo, ProcessDetails}
 
 GIB    = 1_u64 << 30
@@ -238,6 +239,38 @@ test "enter opens the details, which are asked for once a process" do
   assert_eq "", s.details.path
   type(s, "\e")
   assert !s.detailing
+end
+
+test "a port finds the process that has it open" do
+  s = state
+  assert !s.unconnected?
+  type(s, "f:")
+  assert s.unconnected?
+  s.connect([
+    Socket.new(10_u64, true, 8080, ""), Socket.new(10_u64, false, 5353, ""),
+    Socket.new(20_u64, true, 80, ""), Socket.new(30_u64, true, 8080, "1.2.3.4:443"),
+  ])
+  assert !s.unconnected?
+  assert_eq [10_u64, 20_u64], pids(s).sorted
+  type(s, "8080")
+  # Pid 30 only talks from that port.
+  assert_eq [10_u64], pids(s)
+  assert Ansi.strip(frame(s, 120, 30).join).includes?(":8080 :5353")
+  s.update(snapshot(sample_rows, at: 1))
+  assert s.unconnected?
+end
+
+test "the details tell the open ports and the other ends" do
+  s = state(family)
+  type(s, "g\r")
+  s.connect([
+    Socket.new(10_u64, true, 443, ""), Socket.new(20_u64, true, 80, ""), Socket.new(10_u64, false, 443, ""),
+    Socket.new(10_u64, true, 50001, "[::1]:9"), Socket.new(20_u64, true, 50002, "1.2.3.4:443"),
+    Socket.new(30_u64, true, 50003, "1.2.3.4:443"), Socket.new(40_u64, true, 22, ""),
+  ])
+  text = Ansi.strip(frame(s, 120, 40).join("\n"))
+  assert text.includes?("tcp 80 443  udp 443")
+  assert text.includes?("3: 1.2.3.4:443 ×2  [::1]:9")
 end
 
 test "settings come back, and nonsense in them is skipped" do
