@@ -38,6 +38,7 @@ Delete `%LOCALAPPDATA%\Programs\wtop` and `%APPDATA%\wtop`, and take the first o
 ## Features
 
 - ⏪ **Go back in time.** The last hour is kept, processes and all. Click a peak to see what made it.
+- 🧊 **Find what froze.** It says so, and any program is found by the title of its window.
 - 🔒 **Find who is using a file.** Paste its path, and end what holds it.
 - 🌐 **See who is using the network.** Every process has its own traffic, on Windows 11 24H2 and later.
 - 🔌 **Find who has a port open.** Type `:3000` and there it is.
@@ -58,6 +59,13 @@ press `b` for the busiest moment: it goes back there and shows the processes as 
 is kept. `z` fits more of it in the graph, and `[` and `]` step through it.
 
 <img src="docs/shots/busiest.png" width="820" alt="wtop 23 minutes in the past, at 98% CPU, with eight rustc.exe at the top of the table">
+
+### Something hangs
+
+A program that stopped responding is marked `frozen`. `X` ends it with everything it started, the helpers
+and updaters too, after asking. Not sure whose window that is? Press `f` and type a part of its title.
+
+<img src="docs/shots/frozen.png" width="820" alt="The process tree with launcher.exe marked as frozen, and the question whether to end it and the 4 it started">
 
 ### Who is using port 3000?
 
@@ -96,7 +104,7 @@ Press `?` in wtop to see them all. These are enough to start:
 |---|---|
 | `↑` `↓` | choose a process |
 | `Enter` | its details |
-| `f` | filter by name, service, pid, `:port` or the path of a file |
+| `f` | filter by name, window title, service, pid, `:port` or the path of a file |
 | `g` / `e` | group by program / show as a tree |
 | `b`, or a click on the graph | go back to the busiest moment, or to any peak |
 | `w` | sort by who uses the network most |
@@ -116,8 +124,8 @@ Press `?` in wtop to see them all. These are enough to start:
 | `d` | sort by how much memory grew in the last hour |
 | `r` | reverse the order |
 | **Look closer** | |
-| `Enter` | details: path, command line, services, user, parent, ports, connections, traffic, GPU memory, CPU graph |
-| `f` or `/` | filter by name, service or pid, by open port as `:8080`, or by a file in use as `C:\file`; `Enter` keeps it, `Esc` clears it |
+| `Enter` | details: path, command line, window, services, user, parent, ports, connections, traffic, GPU memory, CPU graph |
+| `f` or `/` | filter by name, window title, service or pid, by open port as `:8080`, by a file in use as `C:\file`, or by `frozen`; `Enter` keeps it, `Esc` clears it |
 | `g` | one line for each program |
 | `e` | the processes as a tree; `Tab` folds a branch, or opens it |
 | **Travel in time** | |
@@ -160,6 +168,8 @@ Two readings depend on your hardware:
 
 - Of the last 300 samples every one is kept, and of the rest of the hour the busiest of every ten
   seconds. There, changes too small to matter are left out, such as less than 1 MB of memory.
+- `frozen` is what Windows says of a program whose window has not responded for five seconds. Of one
+  without a window it cannot tell.
 - `X` goes by who started whom. If one in between has already ended, those it started are not found.
 - I/O is everything a process reads and writes: disks, network and pipes.
 - Net is what a process receives and sends through its sockets, to other programs on the same machine
@@ -179,7 +189,7 @@ Two readings depend on your hardware:
   started since, too.
 - Who uses a file is asked again every five seconds. A folder is used by those that are in it, not by
   those that use a file in it.
-- Ports and connections are those of now, also while looking at the past.
+- Ports, connections and window titles are those of now, also while looking at the past.
 - The watts of an NVIDIA GPU are the percentage Windows gives, of the most the card may draw. A second
   wtop asks their library for that at the start, and ends.
 - The network is the sum of the hardware adapters; a VPN's traffic is counted on the adapter that
@@ -224,7 +234,7 @@ iyi test
 | `wtop/themes.iyi` | the colours |
 | `wtop/settings.iyi` | what is kept between runs |
 | `wtop/heap.iyi` | when garbage is collected |
-| `wtop/winapi.iyi`, `devices.iyi`, `counters.iyi`, `adapters.iyi`, `coretemp.iyi`, `sockets.iyi`, `services.iyi`, `holders.iyi`, `room.iyi`, `wide.iyi` | the Windows calls, and the only `@[Unsafe]` modules |
+| `wtop/winapi.iyi`, `devices.iyi`, `counters.iyi`, `adapters.iyi`, `coretemp.iyi`, `sockets.iyi`, `services.iyi`, `holders.iyi`, `desktop.iyi`, `room.iyi`, `wide.iyi` | the Windows calls, and the only `@[Unsafe]` modules |
 
 </details>
 

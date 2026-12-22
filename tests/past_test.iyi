@@ -20,11 +20,11 @@ end
 def row(pid : Int32, cpu : Float64, started : Int32 = 0, name : String = "p", megabytes : Int32 = 1, drawn : Float64 = cpu) : ProcessRow
   ProcessRow.new(pid.to_u64, name, pid, cpu, megabytes.to_u64 << 20, started.to_u64, parent: 4_u64, io: cpu * 65536.0,
     gpu: drawn / 2.0, handles: 70_000 + pid, priority: 8, gpu_memory: (drawn * 4.0).to_u64 << 20,
-    down: pid % 8 == 0 ? -1.0 : drawn * 32768.0, up: pid % 8 == 0 ? -1.0 : drawn * 16384.0, suspended: cpu == 0.25)
+    down: pid % 8 == 0 ? -1.0 : drawn * 32768.0, up: pid % 8 == 0 ? -1.0 : drawn * 16384.0, suspended: cpu == 0.25, frozen: cpu == 0.5)
 end
 
 def text(row : ProcessRow) : String
-  "#{row.pid} #{row.name} #{row.threads} #{row.cpu} #{row.memory} #{row.started} #{row.parent} #{row.io} #{row.gpu} #{row.handles} #{row.priority} #{row.gpu_memory} #{row.down} #{row.up} #{row.suspended}"
+  "#{row.pid} #{row.name} #{row.threads} #{row.cpu} #{row.memory} #{row.started} #{row.parent} #{row.io} #{row.gpu} #{row.handles} #{row.priority} #{row.gpu_memory} #{row.down} #{row.up} #{row.suspended} #{row.frozen}"
 end
 
 def texts(rows : Array(ProcessRow)) : Array(String)
@@ -168,12 +168,12 @@ def odd(which : Int32, much : Int32) : ProcessRow
   ProcessRow.new(4_u64, "p", which == 0 ? 10 + much : 10, which == 1 ? 1.0 + much.to_f64 : 1.0, (which == 2 ? 100 + much : 100).to_u64 << 20,
     0_u64, io: which == 3 ? rate : 0.0, gpu: which == 4 ? much.to_f64 : 0.0, handles: which == 5 ? 100 + much * 10 : 100,
     priority: which == 6 ? 8 + much : 8, gpu_memory: which == 7 ? much.to_u64 << 20 : 0_u64, down: which == 8 ? rate : unknown,
-    up: which == 9 ? rate : unknown, suspended: which == 11)
+    up: which == 9 ? rate : unknown, suspended: which == 11, frozen: which == 12)
 end
 
 test "every number of a process is remembered by itself" do
   rows = [] of ProcessRow
-  12.times { |which| 3.times { |much| rows << odd(which, much) } }
+  13.times { |which| 3.times { |much| rows << odd(which, much) } }
   # Every sample is the only one of its time, and so kept.
   past = Past.new(snapshot([rows[0]], 0), 3, 1_u64, 1000_u64)
   (1...rows.size).each { |at| past.add(snapshot([rows[at]], at)) }

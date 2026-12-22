@@ -1,0 +1,92 @@
+# The windows on the screen, which is what people know a program by.
+
+@[Unsafe("walks the list of windows through user32")]
+module wtop/desktop
+
+import std/int
+import std/static_array
+import wtop/wide::{narrow, wide}
+
+@[Link("user32")]
+lib ::LibWtopUser
+  fun GetTopWindow(parent : Void*) : Void*
+  fun GetWindow(window : Void*, which : UInt32) : Void*
+  fun IsWindowVisible(window : Void*) : Int32
+  fun IsHungAppWindow(window : Void*) : Int32
+  fun GetWindowThreadProcessId(window : Void*, pid : UInt32*) : UInt32
+  fun GetClassNameW(window : Void*, name : UInt16*, size : Int32) : Int32
+  fun GetWindowTextW(window : Void*, text : UInt16*, size : Int32) : Int32
+  fun FindWindowExW(parent : Void*, after : Void*, kind : UInt16*, title : UInt16*) : Void*
+end
+
+pub struct Window
+  getter pid : UInt64
+  getter title : String
+
+  def initialize(@pid : UInt64, @title : String)
+  end
+end
+
+BELOW = 2_u32 # GW_HWNDNEXT
+# Windows may close while the list is walked, and send the walk round.
+MOST_WINDOWS = 20_000
+LONGEST      =    256
+
+# Windows shows this in the place of one that does not respond.
+GHOST = "Ghost"
+# An app from the Store has its own window inside one of this kind, which
+# belongs to a process they share.
+FRAME = "ApplicationFrameWindow"
+INNER = "Windows.UI.Core.CoreWindow"
+
+# The processes with a window that has not responded for five seconds.
+pub def unresponsive : Array(UInt64)
+  list = [] of UInt64
+  each_window do |window|
+    next if LibWtopUser.IsHungAppWindow(window) == 0
+    kind = kind_of(window)
+    next if kind == GHOST
+    pid = owner(window, kind)
+    list << pid unless list.includes?(pid)
+  end
+  list
+end
+
+# The windows with a title, the uppermost first.
+pub def windows : Array(Window)
+  list = [] of Window
+  units = Pointer(UInt16).malloc(LONGEST.to_u64)
+  each_window do |window|
+    # Windows keeps the titles; nobody is asked who might not answer.
+    size = LibWtopUser.GetWindowTextW(window, units, LONGEST)
+    next if size <= 0
+    kind = kind_of(window)
+    list << Window.new(owner(window, kind), narrow(units, size)) unless kind == GHOST
+  end
+  list
+end
+
+# Those that are not hidden.
+def each_window(& : Pointer(Void) -> Nil) : Nil
+  window = LibWtopUser.GetTopWindow(Pointer(Void).new(0_u64))
+  MOST_WINDOWS.times do
+    break if window.address == 0_u64
+    yield window if LibWtopUser.IsWindowVisible(window) != 0
+    window = LibWtopUser.GetWindow(window, BELOW)
+  end
+end
+
+def kind_of(window : Pointer(Void)) : String
+  units = StaticArray(UInt16, 64).new
+  narrow(units.to_unsafe, LibWtopUser.GetClassNameW(window, units.to_unsafe, 64))
+end
+
+def owner(window : Pointer(Void), kind : String) : UInt64
+  if kind == FRAME
+    inner = LibWtopUser.FindWindowExW(window, Pointer(Void).new(0_u64), wide(INNER), Pointer(UInt16).new(0_u64))
+    window = inner unless inner.address == 0_u64
+  end
+  pid = 0_u32
+  LibWtopUser.GetWindowThreadProcessId(window, pointerof(pid))
+  pid.to_u64
+end

@@ -1,0 +1,43 @@
+@[Unsafe("makes a window of its own through user32")]
+module tests/desktop_test
+
+import std/int
+import std/process::{Process}
+import wtop/desktop::{Window, unresponsive, windows}
+import wtop/wide::{wide}
+
+lib ::LibTestUser
+  fun CreateWindowExW(style : UInt32, kind : UInt16*, title : UInt16*, look : UInt32, x : Int32, y : Int32, width : Int32,
+                      height : Int32, parent : Void*, menu : Void*, instance : Void*, more : Void*) : Void*
+  fun PeekMessageW(message : UInt8*, window : Void*, first : UInt32, last : UInt32, take : UInt32) : Int32
+  fun DestroyWindow(window : Void*) : Int32
+end
+
+def mine : Array(String)
+  windows.select { |window| window.pid == Process.pid.to_u64 }.map { |window| window.title }
+end
+
+test "every window has a process and a title" do
+  assert windows.all? { |window| window.pid > 0_u64 && !window.title.empty? }
+end
+
+test "a window is known by its title, and as one that stopped responding" do
+  none = Pointer(Void).new(0_u64)
+  # Visible, not to be activated and not on the taskbar, off the screen.
+  window = LibTestUser.CreateWindowExW(0x08000080_u32, wide("STATIC"), wide("Şu pencere 微"), 0x90000000_u32, -4000, -4000, 90, 40, none, none, none, none)
+  assert window.address != 0_u64
+  assert_eq ["Şu pencere 微"], mine
+  message = Pointer(UInt8).malloc(64_u64)
+  LibTestUser.PeekMessageW(message, none, 0_u32, 0_u32, 1_u32)
+  assert !unresponsive.includes?(Process.pid.to_u64)
+  # Nobody looks at its messages from here on.
+  waited = 0
+  while waited < 80 && !unresponsive.includes?(Process.pid.to_u64)
+    sleep 100
+    waited += 1
+  end
+  assert unresponsive.includes?(Process.pid.to_u64)
+  assert_eq ["Şu pencere 微"], mine
+  LibTestUser.DestroyWindow(window)
+  assert mine.empty?
+end

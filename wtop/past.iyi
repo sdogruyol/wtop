@@ -25,6 +25,7 @@ BLOCK_SIZE = 1024
 # Beside the priority, which is 31 at most: whether its traffic is unknown.
 UNCOUNTED = 0x20_u8
 SUSPENDED = 0x40_u8
+FROZEN    = 0x80_u8
 
 # What a process did from sample *at* on, until the next entry. *before* is
 # the number of its entry before that, or -1. Kilobytes hold its memory
@@ -46,7 +47,7 @@ struct Work
     @memory = kilobytes(row.memory)
     @handles = row.handles
     @threads = (row.threads > 65_535 ? 65_535 : row.threads).to_u16
-    @state = (row.priority & 0x1F).to_u8 | (row.counted? ? 0_u8 : UNCOUNTED) | (row.suspended ? SUSPENDED : 0_u8)
+    @state = (row.priority & 0x1F).to_u8 | (row.counted? ? 0_u8 : UNCOUNTED) | (row.suspended ? SUSPENDED : 0_u8) | (row.frozen ? FROZEN : 0_u8)
   end
 
   # Whether nothing happened between the two.
@@ -356,7 +357,7 @@ class Log
       pid: @pid, name: @name, threads: work.threads.to_i32, cpu: work.cpu.to_f64, memory: memory(work),
       started: @started, parent: @parent, io: work.io.to_f64, gpu: gpu, handles: work.handles,
       priority: (work.state & 0x1F_u8).to_i32, gpu_memory: gpu_memory, down: down, up: up,
-      suspended: work.state & SUSPENDED != 0_u8
+      suspended: work.state & SUSPENDED != 0_u8, frozen: work.state & FROZEN != 0_u8
     )
   end
 

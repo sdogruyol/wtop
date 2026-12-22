@@ -2,6 +2,7 @@ module tests/monitor_test
 
 import itui/src/tui::{Ansi, KeyEvent}
 import wtop/counters::{GpuInfo}
+import wtop/desktop::{Window}
 import wtop/monitor::{Grouping, Heading, Place, State, SortKey}
 import wtop/sampling::{DiskRow, NetworkRow, Snapshot, ProcessRow}
 import wtop/past::{span_text}
@@ -731,6 +732,63 @@ test "what wtop runs in is not ended with all it started" do
   assert s.doomed.empty?
   type(s, "s")
   assert s.doomed.empty? && s.notice.includes?("wtop is one of")
+end
+
+test "a process is found by the title of its window" do
+  s = state([row(10, "a.exe", 1.0, 1), row(20, "host.exe", 2.0, 1), row(30, "host.exe", 3.0, 1)])
+  assert !s.unseen?
+  type(s, "fletter")
+  assert s.unseen?
+  s.see([Window.new(20_u64, "Letter to Ada"), Window.new(20_u64, "Letter to Ada"), Window.new(30_u64, "Prices")])
+  assert !s.unseen?
+  assert_eq [20_u64], pids(s)
+  assert_eq ["Letter to Ada"], s.titles(s.lines[0])
+  text = Ansi.strip(frame(s, 120, 40).join("\n"))
+  assert text.includes?("host.exe  Letter to Ada") && !text.includes?("Prices")
+  # A program shows the title that was looked for, and no other.
+  type(s, "\rg")
+  assert Ansi.strip(frame(s, 120, 40).join("\n")).includes?("host.exe  Letter to Ada")
+  # Titles are not shown unless they are looked for, but with the details.
+  type(s, "g\e")
+  assert !Ansi.strip(frame(s, 120, 40).join("\n")).includes?("Letter")
+  type(s, "\e[H\r")
+  text = Ansi.strip(frame(s, 120, 40).join("\n"))
+  assert text.includes?("window   Prices")
+  # Neither a port nor a file is part of a title.
+  type(s, "\r")
+  s.update(snapshot([row(10, "a.exe", 1.0, 1)], at: 1))
+  type(s, "f:80")
+  assert !s.unseen?
+end
+
+test "a program that stopped responding says so, and is counted" do
+  rows = [ProcessRow.new(10_u64, "stuck.exe", 1, 0.0, 1_u64, 1_u64, frozen: true), row(20, "stuck.exe", 0.0, 1), row(30, "busy.exe", 9.0, 1),
+          ProcessRow.new(40_u64, "held.exe", 1, 0.0, 1_u64, 1_u64, suspended: true, frozen: true)]
+  s = state(rows)
+  text = Ansi.strip(frame(s, 120, 40).join("\n"))
+  assert text.includes?("stuck.exe  frozen") && text.includes?("held.exe  suspended")
+  assert text.includes?("1 frozen ─ 1/4")
+  type(s, "ffroz")
+  assert_eq [10_u64], pids(s)
+  # A key right after an escape would be another key.
+  type(s, "\e")
+  type(s, "g")
+  assert Ansi.strip(frame(s, 120, 40).join("\n")).includes?("stuck.exe  frozen ×2")
+  # And it is remembered.
+  s.update(snapshot([row(10, "stuck.exe", 0.0, 1)], at: 1))
+  assert !Ansi.strip(frame(s, 120, 40).join("\n")).includes?("frozen")
+  type(s, "[")
+  assert Ansi.strip(frame(s, 120, 40).join("\n")).includes?("frozen")
+end
+
+test "a folded branch is not frozen because of what is in it" do
+  s = state([row(10, "shell.exe", 1.0, 1), ProcessRow.new(20_u64, "stuck.exe", 1, 0.0, 1_u64, SECOND, parent: 10_u64, frozen: true)])
+  type(s, "e\t")
+  assert_eq ["10 +1"], drawn(s)
+  text = Ansi.strip(frame(s, 120, 40).join("\n"))
+  assert text.includes?("1 frozen ─ 1/1") && !text.includes?("shell.exe  frozen")
+  type(s, "j\t")
+  assert Ansi.strip(frame(s, 120, 40).join("\n")).includes?("└ stuck.exe  frozen")
 end
 
 test "a line is what it was after X and no" do

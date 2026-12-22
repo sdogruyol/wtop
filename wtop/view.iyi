@@ -10,7 +10,7 @@ import std/text
 import std/time::{Location}
 import wtop/counters::{GpuInfo}
 import wtop/drawing::*
-import wtop/monitor::{Grouping, Heading, Line, Part, Place, Plot, State, SortKey, called}
+import wtop/monitor::{Grouping, Heading, Line, Part, Place, Plot, State, SortKey, called, plight}
 import wtop/past::{Event, span_text}
 import wtop/sampling::{DiskRow, ProcessRow, Snapshot}
 import wtop/themes::{THEMES}
@@ -36,7 +36,7 @@ KEYS = [
   {"p n t d", "by pid, name, threads, memory growth"},
   {"g", "one line for each program"},
   {"e  Tab", "processes as a tree, fold a branch"},
-  {"f  /", "by name, service, pid, :port or C:\\file"},
+  {"f  /", "find by name, window, service, pid, :port, C:\\file"},
   {"Enter", "details of the process"},
   {"x  Delete", "end it, after asking"},
   {"X", "end it and all it started"},
@@ -449,6 +449,10 @@ def process_panel(state : State, width : Int32, height : Int32, left : Int32, to
   lines << " " + paint(state.held_problem.empty? ? "nobody uses it" : state.held_problem, Palette.dim) if state.lines.empty? && !state.file.empty? && !state.editing
   place = state.lines.empty? ? 0 : state.cursor + 1
   note = "#{place}/#{state.lines.size}"
+  # Wherever in the table they are.
+  frozen = 0
+  state.snapshot.processes.each { |row| frozen += 1 if row.frozen && !row.suspended }
+  note = "#{frozen} frozen ─ #{note}" if frozen > 0
   # Said by the processor's panel otherwise.
   note = "#{ago(state)} ─ #{note}" if state.paused && !state.shows?(Part::Cpu)
   panel(table_title(state), note, lines, width, height, Palette.processes)
@@ -534,18 +538,21 @@ def name_cell(state : State, line : Line, width : Int32) : String
   # Of a branch that is folded, how many are in it besides.
   count = state.grouping == Grouping::Tree ? " +#{line.count - 1}" : " ×#{line.count}" if line.count > 1
   branch = line.branch.size > width // 2 ? "… " : line.branch
-  halted = line.row.suspended ? "  suspended" : ""
+  halted = plight(line.row)
+  halted = "  " + halted unless halted.empty?
   name = cut(plain(line.row.name), width - branch.size - count.size - halted.size)
   # Looking for a port, the ports are what to see.
   if state.by_port?
     open = state.ports(line, true) + state.ports(line, false).reject { |port| state.ports(line, true).includes?(port) }
     count += "  " + cut(open.map { |port| ":#{port}" }.join(" "), width - branch.size - width_of(name) - halted.size - count.size - 2)
   end
-  # What a process with a name like svchost.exe is there for.
-  room = width - branch.size - width_of(name) - halted.size - 2
-  if count.empty? && room >= 6
-    titles = state.services(line).map { |service| service.title }
-    count = "  " + cut(plain(titles.join(", ")), room) unless titles.empty?
+  # What a process with a name like svchost.exe is there for, or the window
+  # that is looked for.
+  room = width - branch.size - width_of(name) - halted.size - count.size - 2
+  if room >= 6 && !state.by_port?
+    titles = state.titles_found(line)
+    titles = state.services(line).map { |service| service.title } if titles.empty? && count.empty?
+    count += "  " + cut(plain(titles.join(", ")), room) unless titles.empty?
   end
   fit(paint(branch, Palette.empty) + name + paint(halted, Palette.warning) + paint(count, Palette.dim), width)
 end
@@ -579,6 +586,8 @@ def details_panel(state : State, row : ProcessRow, width : Int32, height : Int32
   line = current if current.is_a?(Line)
   running = state.services(line).map { |service| "#{service.title} (#{service.name})" }
   lines.insert(2, fact("services", running.join(", "), inner)) unless running.empty?
+  titles = state.titles(line)
+  lines.insert(2, fact("window", titles.join(" │ "), inner)) unless titles.empty?
   if height > DETAILS_HEIGHT
     lines << fact("ports", ports_text(state, line), inner, "none open")
     lines << fact("talks to", peers_text(state, line), inner, "nobody")

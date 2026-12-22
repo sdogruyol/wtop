@@ -12,6 +12,7 @@ import wtop/sockets::{sockets}
 import wtop/winapi::{NativeError, EndError, end_process, process_details, shift_priority, suspend_process}
 import wtop/heap::{mark_alone, tidy}
 import wtop/holders::{HoldersError, holders}
+import wtop/desktop::{windows}
 import wtop/family::{offspring}
 import wtop/monitor::{State, called}
 import wtop/services::{services}
@@ -146,12 +147,13 @@ def shift_chosen(state : State) : Nil
 end
 
 # Asks Windows about the process whose details are open, once, and about the
-# sockets once a sample while they are shown; about the services and the file
-# looked for now and then.
+# sockets and the windows once a sample while they are shown or looked for;
+# about the services and the file looked for now and then.
 def describe(state : State) : Nil
   row = state.undescribed
   state.describe(row, process_details(row.pid, row.started)) if row.is_a?(ProcessRow)
   state.connect(sockets) if state.unconnected?
+  state.see(windows) if state.unseen?
   state.serve(services) if state.unserved?
   path = state.unheld
   if path.is_a?(String)
