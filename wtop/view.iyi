@@ -7,10 +7,11 @@ import std/float
 import std/format::{sprintf}
 import std/indexable
 import std/text
+import std/time::{Location}
 import wtop/counters::{GpuInfo}
 import wtop/drawing::*
-import wtop/monitor::{Grouping, Heading, Line, Part, Place, State, SortKey}
-import wtop/past::{Event}
+import wtop/monitor::{Grouping, Heading, Line, Part, Place, Plot, State, SortKey}
+import wtop/past::{Event, span_text}
 import wtop/sampling::{DiskRow, ProcessRow, Snapshot}
 import wtop/themes::{THEMES}
 import wtop/width::{cut, fit, plain, right, width_of}
@@ -29,12 +30,10 @@ SOCKETS_HEIGHT = 2
 LEAST_TABLE    = 7
 
 KEYS = [
-  {"↑ ↓  j k", "move"},
-  {"PgUp PgDn Home End", "move further"},
-  {"← →", "sort by the column beside"},
+  {"↑ ↓  PgUp PgDn", "move, as j and k do"},
+  {"← →  r", "sort by the column beside, reverse the order"},
   {"c m i w u", "sort by CPU, memory, I/O, network, GPU"},
   {"p n t d", "by pid, name, threads, memory growth"},
-  {"r", "reverse the order"},
   {"g", "one line for each program"},
   {"e", "processes as a tree"},
   {"f  /", "by name, service, pid, :port or C:\\file"},
@@ -42,15 +41,17 @@ KEYS = [
   {"x  Delete", "end it, after asking"},
   {"s", "suspend it, or let it go on"},
   {"<  >", "lower or raise its priority"},
+  {"[ ]  { }", "go back and forward in time, by a minute"},
+  {"click", "a peak in the graph, to see what made it"},
+  {"b", "go back to the busiest moment"},
+  {"z  Z", "see more or less time in the graphs"},
   {"Space", "hold the picture still"},
   {"a", "what started and ended"},
-  {"[  ]", "go back and forward in time"},
-  {"b", "go back to the busiest moment"},
   {"+ -", "sample less or more often"},
   {"1 2 3 4 5", "hide or show a panel"},
   {"T", "another theme"},
   {"Esc", "leave details, filter, the past"},
-  {"q  Ctrl-C", "quit"},
+  {"q", "quit"},
 ]
 
 # The frame for a terminal of *columns* by *rows*: that many lines, each
@@ -125,6 +126,22 @@ pub def uptime_text(seconds : UInt64) : String
   days > 0_u64 ? "#{days}d #{clock}" : clock
 end
 
+# "14:03:22" of a time in 100 ns units since a midnight, *offset* seconds
+# further east.
+pub def clock_text(time : UInt64, offset : Int32) : String
+  seconds = ((time // 10_000_000_u64 % 86400_u64).to_i64 + offset.to_i64 + 86400_i64) % 86400_i64
+  sprintf("%02d:%02d:%02d", (seconds // 3600_i64).to_i32, (seconds // 60_i64 % 60_i64).to_i32, (seconds % 60_i64).to_i32)
+end
+
+# How long before the last sample the one on the screen was taken, and when
+# that was by the clock on the wall.
+def ago(state : State) : String
+  time = state.snapshot.time
+  # Windows counts from 1601, time zones are known from 1970 on.
+  zone = Location.local.lookup((time // 10_000_000_u64).to_i64 - 11_644_473_600_i64)
+  "#{span_text(time, state.now)} ago ─ #{clock_text(time, zone.offset)}"
+end
+
 def part(some : UInt64, all : UInt64) : Float64
   all == 0_u64 ? 0.0 : some.to_f64 * 100.0 / all.to_f64
 end
@@ -138,8 +155,9 @@ def cpu_panel(state : State, width : Int32, height : Int32) : Array(String)
   cores = core_lines(snapshot.cores, tall, inner // 2)
   side = cores.empty? ? 0 : width_of(cores[0]) + 1
   room = inner - side
-  loads = state.points(room * 2).map { |point| point.cpu }
-  plot = graph(loads, room, tall - 1)
+  # Inside the border, below the line of numbers.
+  state.plot_at(Plot.new(2, 3, room, tall - 1))
+  plot = graph(state.loads, room, tall - 1, state.mark)
 
   memory = snapshot.memory
   rest = "#{snapshot.processes.size} processes"
@@ -154,7 +172,7 @@ def cpu_panel(state : State, width : Int32, height : Int32) : Array(String)
   note = "up #{uptime_text(snapshot.uptime)} ─ #{state.interval} ms"
   battery = snapshot.battery
   note = "#{battery_text(battery)} ─ #{note}" if battery.is_a?(Battery)
-  note = "#{state.seconds_ago} s ago" if state.paused
+  note = ago(state) if state.paused
   panel(state.cpu_name.strip, note, lines, width, height, state.paused ? Palette.warning : Palette.cpu)
 end
 
@@ -258,7 +276,7 @@ def memory_panel(state : State, width : Int32, height : Int32) : Array(String)
     # Not known where Windows does not tell.
     spread(memory.cached == 0_u64 ? "" : paint("cached ", Palette.dim) + size_text(memory.cached), paint("free ", Palette.dim) + size_text(memory.available), inner),
   ]
-  history = state.points(inner * 2).map { |point| point.memory }
+  history = state.peaks(inner * 2) { |point| point.memory }
   graph(history, inner, height - 2 - lines.size).each { |row| lines << row }
   panel("memory", size_text(memory.total), lines, width, height, Palette.memory)
 end
@@ -344,9 +362,8 @@ end
 def network_panel(state : State, width : Int32, height : Int32) : Array(String)
   network = state.snapshot.network
   inner = width - 2
-  points = state.points(inner * 2)
-  down = points.map { |point| point.down }
-  up = points.map { |point| point.up }
+  down = state.peaks(inner * 2) { |point| point.down }
+  up = state.peaks(inner * 2) { |point| point.up }
   tall = height - 2 - 2
   # Uploads get half the rows once there are two to share.
   below = tall // 2
@@ -433,7 +450,7 @@ def process_panel(state : State, width : Int32, height : Int32, left : Int32, to
   place = state.lines.empty? ? 0 : state.cursor + 1
   note = "#{place}/#{state.lines.size}"
   # Said by the processor's panel otherwise.
-  note = "#{state.seconds_ago} s ago ─ #{note}" if state.paused && !state.shows?(Part::Cpu)
+  note = "#{ago(state)} ─ #{note}" if state.paused && !state.shows?(Part::Cpu)
   panel(table_title(state), note, lines, width, height, Palette.processes)
 end
 
@@ -442,7 +459,8 @@ def event_panel(state : State, width : Int32, height : Int32) : Array(String)
   inner = width - 2
   events = state.events(height - 2)
   now = state.snapshot.time
-  started = events.select { |event| !event.ended }.size
+  started = 0
+  events.each { |event| started += 1 unless event.ended }
   lines = [] of String
   index = state.event_offset
   while index < events.size && lines.size < height - 2
@@ -451,7 +469,7 @@ def event_panel(state : State, width : Int32, height : Int32) : Array(String)
   end
   lines << " " + paint("nothing started or ended yet", Palette.dim) if events.empty?
   note = "#{started} started, #{events.size - started} ended"
-  note = "#{state.seconds_ago} s ago ─ #{note}" if state.paused && !state.shows?(Part::Cpu)
+  note = "#{ago(state)} ─ #{note}" if state.paused && !state.shows?(Part::Cpu)
   panel("started and ended", note, lines, width, height, Palette.processes)
 end
 
@@ -463,13 +481,6 @@ def event_line(event : Event, now : UInt64, width : Int32) : String
   line += paint("  after #{span_text(event.started, event.time)}", Palette.dim) if event.ended
   line += paint("  by #{plain(event.parent)}", Palette.dim) unless event.parent.empty?
   fit(line, width)
-end
-
-# "8 s", "3 min" or "2 h" from one time to another.
-pub def span_text(from : UInt64, to : UInt64) : String
-  seconds = to > from ? (to - from) // 10_000_000_u64 : 0_u64
-  return "#{seconds} s" if seconds < 120_u64
-  seconds < 7200_u64 ? "#{seconds // 60_u64} min" : "#{seconds // 3600_u64} h"
 end
 
 def table_title(state : State) : String
@@ -489,7 +500,7 @@ def process_line(state : State, line : Line, columns : Array(Column)) : String
     width = column.width
     case column.key
     in Nil              then little_graph(state.trail(line, width * 2), width)
-    in SortKey::Pid     then paint(right(line.members.size > 1 ? "" : row.pid.to_s, width), Palette.dim)
+    in SortKey::Pid     then paint(right(line.count > 1 ? "" : row.pid.to_s, width), Palette.dim)
     in SortKey::Name    then name_cell(state, line, width)
     in SortKey::Threads then paint(right(row.threads.to_s, width), Palette.dim)
     in SortKey::Memory  then right(size_text(row.memory), width)
@@ -519,7 +530,7 @@ def growth_cell(growth : Int64, width : Int32) : String
 end
 
 def name_cell(state : State, line : Line, width : Int32) : String
-  count = line.members.size > 1 ? " ×#{line.members.size}" : ""
+  count = line.count > 1 ? " ×#{line.count}" : ""
   branch = line.branch.size > width // 2 ? "… " : line.branch
   halted = line.row.suspended ? "  suspended" : ""
   name = cut(plain(line.row.name), width - branch.size - count.size - halted.size)
@@ -561,7 +572,7 @@ def details_panel(state : State, row : ProcessRow, width : Int32, height : Int32
     fit(facts.join("  "), inner),
     fit(numbers, inner),
   ]
-  line = Line.new(row, [row])
+  line = Line.new(row)
   current = state.current
   line = current if current.is_a?(Line)
   running = state.services(line).map { |service| "#{service.title} (#{service.name})" }
@@ -639,7 +650,7 @@ def keys_line(state : State, width : Int32) : String
              elsif state.reviewing
                [{"a", "back to the processes"}, {"↑↓", "scroll"}, {"[ ]", "back, forward in time"}, {"q", "quit"}]
              elsif state.paused
-               [{"[ ]", "back, forward"}, {"space", "return to now"}, {"↑↓", "select"}, {"enter", "details"}, {"q", "quit"}]
+               [{"[ ]", "back, forward"}, {"{ }", "a minute"}, {"space", "return to now"}, {"z", "more time"}, {"↑↓", "select"}, {"enter", "details"}, {"q", "quit"}]
              else
                [
                  {"q", "quit"}, {"?", "keys"}, {"↑↓", "select"}, {"←→", "sort"},

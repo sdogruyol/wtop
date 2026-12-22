@@ -1,48 +1,107 @@
-# The samples one can go back to. A sample is some hundreds of processes, of
-# which most did nothing since the one before, so each process has a log of
-# its own with an entry only for the samples in which it changed.
+# The samples one can go back to: each of the last few hundred, and of the
+# hour before them the busiest of every ten seconds. A sample is some
+# hundreds of processes, of which most did nothing since the one before, so
+# each process has a log of its own with an entry only for the samples in
+# which it changed.
 module wtop/past
 
 import std/int
 import std/float
+import std/indexable
 import wtop/sampling::{ProcessRow, Snapshot}
 
-# What a process did from sample *at* on, until the next entry. Kilobytes
-# hold its memory exactly, which comes in pages of four.
-struct Entry
+# How many samples are kept one and all, out of how much time one is kept
+# after that, and how far back; the times are in 100 ns units.
+FINE  =                300
+BLOCK =    100_000_000_u64
+REACH = 36_000_000_000_u64
+
+# How many of the last starts and ends are remembered.
+EVENTS = 2000
+
+# How many entries lie side by side.
+BLOCK_SIZE = 1024
+
+# Beside the priority, which is 31 at most: whether its traffic is unknown.
+UNCOUNTED = 0x20_u8
+SUSPENDED = 0x40_u8
+
+# What a process did from sample *at* on, until the next entry. *before* is
+# the number of its entry before that, or -1. Kilobytes hold its memory
+# exactly, which comes in pages of four.
+struct Work
+  property before : Int32
   getter at : Int32
   getter cpu : Float32
   getter io : Float32
-  getter gpu : Float32
   getter memory : UInt32
-  getter gpu_memory : UInt32
   getter handles : Int32
   getter threads : UInt16
-  getter priority : UInt8
-  getter suspended : Bool
+  getter state : UInt8
+
+  def initialize(@at : Int32, row : ProcessRow)
+    @before = -1
+    @cpu = row.cpu.to_f32
+    @io = row.io.to_f32
+    @memory = kilobytes(row.memory)
+    @handles = row.handles
+    @threads = (row.threads > 65_535 ? 65_535 : row.threads).to_u16
+    @state = (row.priority & 0x1F).to_u8 | (row.counted? ? 0_u8 : UNCOUNTED) | (row.suspended ? SUSPENDED : 0_u8)
+  end
+
+  # Whether nothing happened between the two.
+  def like?(other : Work) : Bool
+    @cpu == other.cpu && @io == other.io && @memory == other.memory && @handles == other.handles &&
+      @threads == other.threads && @state == other.state
+  end
+
+  # Whether the table would show nearly the same for both.
+  def near?(other : Work) : Bool
+    @state == other.state && (@cpu - other.cpu).abs < 0.05_f32 && beside?(@memory, other.memory) && beside?(@io, other.io) &&
+      (@handles - other.handles).abs <= other.handles // 20 &&
+      (@threads.to_i32 - other.threads.to_i32).abs <= other.threads.to_i32 // 20
+  end
+end
+
+# The same of the GPU and the network, which few processes use: the others
+# have none.
+struct Extra
+  property before : Int32
+  getter at : Int32
+  getter gpu : Float32
+  getter gpu_memory : UInt32
   getter down : Float32
   getter up : Float32
 
   def initialize(@at : Int32, row : ProcessRow)
-    @cpu = row.cpu.to_f32
-    @io = row.io.to_f32
+    @before = -1
     @gpu = row.gpu.to_f32
-    @memory = kilobytes(row.memory)
     @gpu_memory = kilobytes(row.gpu_memory)
-    @handles = row.handles
-    @threads = (row.threads > 65_535 ? 65_535 : row.threads).to_u16
-    @priority = (row.priority & 0xFF).to_u8
-    @suspended = row.suspended
-    @down = row.down.to_f32
-    @up = row.up.to_f32
+    @down = row.counted? ? row.down.to_f32 : 0.0_f32
+    @up = row.counted? ? row.up.to_f32 : 0.0_f32
   end
 
-  # Whether nothing happened between the two.
-  def like?(other : Entry) : Bool
-    @cpu == other.cpu && @io == other.io && @gpu == other.gpu && @memory == other.memory && @gpu_memory == other.gpu_memory &&
-      @handles == other.handles && @threads == other.threads && @priority == other.priority &&
-      @suspended == other.suspended && @down == other.down && @up == other.up
+  def nothing? : Bool
+    @gpu == 0.0_f32 && @gpu_memory == 0_u32 && @down == 0.0_f32 && @up == 0.0_f32
   end
+
+  def like?(other : Extra) : Bool
+    @gpu == other.gpu && @gpu_memory == other.gpu_memory && @down == other.down && @up == other.up
+  end
+
+  def near?(other : Extra) : Bool
+    (@gpu - other.gpu).abs < 0.05_f32 && beside?(@gpu_memory, other.gpu_memory) && beside?(@down, other.down) && beside?(@up, other.up)
+  end
+end
+
+# Less than a megabyte apart.
+def beside?(some : UInt32, other : UInt32) : Bool
+  (some > other ? some - other : other - some) < 1024_u32
+end
+
+# Rates less than a kilobyte or a twentieth apart.
+def beside?(some : Float32, other : Float32) : Bool
+  (some - other).abs < 1024.0_f32 + (some > other ? some : other) / 20.0_f32
 end
 
 def kilobytes(bytes : UInt64) : UInt32
@@ -50,239 +109,624 @@ def kilobytes(bytes : UInt64) : UInt32
   size > 0xFFFFFFFF_u64 ? 0xFFFFFFFF_u32 : size.to_u32
 end
 
-# One process, from the first kept sample it was in to the last.
+# The entries of all processes, in blocks of one size: what one process no
+# longer needs is room for another. An entry goes by its number, and a process
+# by that of its last one.
+pub class Pool(T)
+  @blocks : Array(Array(T))
+  @size : Int32
+  # The first of those to be used again, each with the next as its *before*.
+  @free : Int32
+  # Only to thin with.
+  @told : Array(Int32)
+
+  def initialize
+    @blocks = [] of Array(T)
+    @size = 0
+    @free = -1
+    @told = [] of Int32
+  end
+
+  def [](number : Int32) : T
+    @blocks[number // BLOCK_SIZE][number % BLOCK_SIZE]
+  end
+
+  private def put(number : Int32, entry : T, before : Int32) : Nil
+    entry.before = before
+    @blocks[number // BLOCK_SIZE][number % BLOCK_SIZE] = entry
+    nil
+  end
+
+  # Adds *entry* after number *last* and answers its number, or that of the
+  # last if it tells nothing new.
+  def add(last : Int32, entry : T) : Int32
+    return last if last >= 0 && entry.like?(self[last])
+    number = @free
+    if number >= 0
+      @free = self[number].before
+      put(number, entry, last)
+      return number
+    end
+    entry.before = last
+    @blocks << Array(T).new(BLOCK_SIZE) if @size % BLOCK_SIZE == 0
+    @blocks[@size // BLOCK_SIZE] << entry
+    @size += 1
+    @size - 1
+  end
+
+  # Lets go of *number* and of all before it.
+  def release(number : Int32) : Nil
+    while number >= 0
+      before = self[number].before
+      put(number, self[number], @free)
+      @free = number
+      number = before
+    end
+  end
+
+  # The number of the entry that tells about sample *at*: the last one not
+  # after it, or else the first.
+  def place(last : Int32, at : Int32) : Int32
+    number = last
+    while self[number].at > at && self[number].before >= 0
+      number = self[number].before
+    end
+    number
+  end
+
+  # The entries that tell about the samples *at*, from the last to the first.
+  def each_back(last : Int32, at : Array(Int32), & : Int32, T -> Nil) : Nil
+    entry = self[last]
+    i = at.size - 1
+    while i >= 0
+      while entry.at > at[i] && entry.before >= 0
+        entry = self[entry.before]
+      end
+      yield i, entry
+      i -= 1
+    end
+    nil
+  end
+
+  # Lets go of what only the samples before *oldest* needed.
+  def forget(last : Int32, oldest : Int32) : Nil
+    number = place(last, oldest)
+    release(self[number].before)
+    put(number, self[number], -1)
+  end
+
+  # Lets go of what only samples not in *kept* needed, from the one after
+  # *after* to the last of *kept*, and of changes hardly worth telling. What
+  # comes after them builds on the last of *kept* as it is. Answers the
+  # number of the last entry.
+  def thin(last : Int32, after : Int32, kept : Array(Int32)) : Int32
+    newer = -1
+    number = last
+    while number >= 0 && self[number].at > kept[kept.size - 1]
+      newer = number
+      number = self[number].before
+    end
+    # Most did nothing in that time.
+    return last if number < 0 || self[number].at <= after
+    told = @told
+    told.clear
+    while number >= 0 && self[number].at > after
+      told << number
+      number = self[number].before
+    end
+    # The last one read, unless it is needed: *number* is the last that is.
+    spare = -1
+    read = told.size - 1
+    kept.each_with_index do |at, i|
+      while read >= 0 && self[told[read]].at <= at
+        put(spare, self[spare], -1) if spare >= 0
+        release(spare)
+        spare = told[read]
+        read -= 1
+      end
+      next if spare < 0
+      next if number >= 0 && (i < kept.size - 1 ? self[spare].near?(self[number]) : self[spare].like?(self[number]))
+      put(spare, self[spare], number)
+      number = spare
+      spare = -1
+    end
+    put(spare, self[spare], -1) if spare >= 0
+    release(spare)
+    return number if newer < 0
+    put(newer, self[newer], number)
+    last
+  end
+end
+
+# The entries of every process there is a log of.
+class Entries
+  getter work : Pool(Work)
+  getter extra : Pool(Extra)
+
+  def initialize
+    @work = Pool(Work).new
+    @extra = Pool(Extra).new
+  end
+end
+
+# One process, from the first sample it was in to the last. *origin* is the
+# name of what started it, "" if that is not known.
 class Log
   getter pid : UInt64
   getter started : UInt64
   getter parent : UInt64
   getter name : String
+  getter origin : String
   getter first : Int32
   getter last : Int32
-  @entries : Array(Entry)
+  # Its memory in the oldest sample it has.
+  getter first_memory : UInt64
+  @entries : Entries
+  # The numbers of its last entries, -1 for none.
+  @work : Int32
+  @extra : Int32
 
-  def initialize(row : ProcessRow, at : Int32)
+  def initialize(@entries : Entries)
+    @pid = 0_u64
+    @started = 0_u64
+    @parent = 0_u64
+    @name = ""
+    @origin = ""
+    @first = 0
+    @last = 0
+    @first_memory = 0_u64
+    @work = -1
+    @extra = -1
+  end
+
+  def begin(row : ProcessRow, at : Int32, origin : String) : Nil
     @pid = row.pid
     @started = row.started
     @parent = row.parent
     @name = row.name
+    @origin = origin
     @first = at
-    @last = at
-    @entries = [Entry.new(at, row)]
+    @first_memory = row.memory
+    add(row, at)
   end
 
   def add(row : ProcessRow, at : Int32) : Nil
-    entry = Entry.new(at, row)
-    @entries << entry unless entry.like?(@entries[@entries.size - 1])
+    @work = @entries.work.add(@work, Work.new(at, row))
+    extra = Extra.new(at, row)
+    @extra = @entries.extra.add(@extra, extra) if @extra >= 0 || !extra.nothing?
     @last = at
   end
 
-  # Drops what only the samples before *oldest* needed.
+  # Forgets what only the samples before *oldest* needed.
   def forget(oldest : Int32) : Nil
-    while @entries.size > 1 && @entries[1].at <= oldest
-      @entries.shift
-    end
+    @entries.work.forget(@work, oldest)
+    @entries.extra.forget(@extra, oldest) if @extra >= 0
+    @first_memory = memory(@entries.work[@entries.work.place(@work, oldest)])
+  end
+
+  # Forgets what only samples not in *kept* needed, of those after *after*.
+  def thin(after : Int32, kept : Array(Int32)) : Nil
+    @work = @entries.work.thin(@work, after, kept)
+    @extra = @entries.extra.thin(@extra, after, kept) if @extra >= 0
+  end
+
+  # Forgets it all, to be another's.
+  def release : Nil
+    @entries.work.release(@work)
+    @entries.extra.release(@extra)
+    @work = -1
+    @extra = -1
+  end
+
+  def released? : Bool
+    @work < 0
+  end
+
+  # Whether a sample of *kept* has it.
+  def in_any?(kept : Array(Int32)) : Bool
+    kept.any? { |at| there?(at) }
   end
 
   def there?(at : Int32) : Bool
     @first <= at && at <= @last
   end
 
+  private def memory(work : Work) : UInt64
+    work.memory.to_u64 << 10
+  end
+
   def row(at : Int32) : ProcessRow
-    index = @entries.size - 1
-    while index > 0 && @entries[index].at > at
-      index -= 1
+    work = @entries.work[@entries.work.place(@work, at)]
+    counted = work.state & UNCOUNTED == 0_u8
+    gpu = 0.0
+    gpu_memory = 0_u64
+    down = counted ? 0.0 : -1.0
+    up = down
+    if @extra >= 0
+      extra = @entries.extra[@entries.extra.place(@extra, at)]
+      # Before the first there was nothing.
+      if extra.at <= at
+        gpu = extra.gpu.to_f64
+        gpu_memory = extra.gpu_memory.to_u64 << 10
+        down = extra.down.to_f64 if counted
+        up = extra.up.to_f64 if counted
+      end
     end
-    entry = @entries[index]
     ProcessRow.new(
-      pid: @pid, name: @name, threads: entry.threads.to_i32, cpu: entry.cpu.to_f64, memory: entry.memory.to_u64 << 10,
-      started: @started, parent: @parent, io: entry.io.to_f64, gpu: entry.gpu.to_f64, handles: entry.handles,
-      priority: entry.priority.to_i32, gpu_memory: entry.gpu_memory.to_u64 << 10,
-      down: entry.down.to_f64, up: entry.up.to_f64, suspended: entry.suspended
+      pid: @pid, name: @name, threads: work.threads.to_i32, cpu: work.cpu.to_f64, memory: memory(work),
+      started: @started, parent: @parent, io: work.io.to_f64, gpu: gpu, handles: work.handles,
+      priority: (work.state & 0x1F_u8).to_i32, gpu_memory: gpu_memory, down: down, up: up,
+      suspended: work.state & SUSPENDED != 0_u8
     )
   end
 
-  # Its memory in the oldest sample it has.
-  def first_memory : UInt64
-    @entries[0].memory.to_u64 << 10
-  end
-
-  # Adds the load in each sample from *from* on to *sums*, one for each.
-  def add_loads(sums : Array(Float64), from : Int32) : Nil
-    index = @entries.size - 1
-    at = from + sums.size - 1
-    at = @last if at > @last
-    first = @first > from ? @first : from
-    while at >= first
-      while index > 0 && @entries[index].at > at
-        index -= 1
-      end
-      sums[at - from] += @entries[index].cpu.to_f64
-      at -= 1
-    end
-    nil
+  # Adds its load in each of the samples *at*, oldest first, to *sums*.
+  def add_loads(sums : Array(Float64), at : Array(Int32)) : Nil
+    @entries.work.each_back(@work, at) { |i, work| sums[i] += work.cpu.to_f64 if there?(at[i]) }
   end
 end
 
 NOBODY = [] of ProcessRow
 
-# A process that started or *ended*. *time* is when: of an end, the first
-# sample without it. *parent* is what started it, "" if that is not known.
+# A process that started or *ended*, first seen in sample *at*. *time* is
+# when: of an end, that of the first sample without it. *parent* is what
+# started it, "" if that is not known.
 pub struct Event
   getter ended : Bool
+  getter at : Int32
   getter time : UInt64
   getter pid : UInt64
   getter name : String
   getter started : UInt64
   getter parent : String
 
-  def initialize(@ended : Bool, @time : UInt64, @pid : UInt64, @name : String, @started : UInt64, @parent : String)
+  def initialize(@ended : Bool, @at : Int32, @time : UInt64, @pid : UInt64, @name : String, @started : UInt64, @parent : String)
+  end
+end
+
+# "8 s", "3 min" or "2 h" from one time to another.
+pub def span_text(from : UInt64, to : UInt64) : String
+  seconds = to > from ? (to - from) // 10_000_000_u64 : 0_u64
+  return "#{seconds} s" if seconds < 120_u64
+  seconds < 7200_u64 ? "#{seconds // 60_u64} min" : "#{seconds // 3600_u64} h"
+end
+
+# How busy the machine was: its processor and its busiest GPU together, so
+# that a peak of one counts while the other is at its limit.
+def bustle(sample : Snapshot) : Float64
+  most = 0.0
+  sample.gpus.each { |gpu| most = gpu.load if gpu.load > most }
+  sample.cpu + most
+end
+
+# A kept sample, without its processes. They are numbered as they come, from
+# 0.
+struct Kept
+  getter number : Int32
+  getter sample : Snapshot
+
+  def initialize(@number : Int32, @sample : Snapshot)
   end
 end
 
 pub class Past
   @limit : Int32
-  # The samples without their processes, oldest first. They are numbered as
-  # they come, from 0.
-  @samples : Array(Snapshot)
+  @block : UInt64
+  @reach : UInt64
+  # The kept samples, oldest first: one out of each block of time, and then
+  # all of the last *limit*.
+  @coarse : Array(Kept)
+  @fine : Array(Kept)
   @count : Int32
+  @entries : Entries
   @logs : Array(Log)
+  @blanks : Array(Log)
   # The logs of the processes in the last sample, by pid.
   @running : Hash(UInt64, Log)
-  # The last sample, whole, and the older one last asked for.
+  @events : Array(Event)
+  # Up to which coarse sample the logs have been thinned, and from which on
+  # they tell.
+  @thinned : Int32
+  @begins : Int32
+  # The sample that is looked at, which stays whatever comes, or -1.
+  @held : Int32
+  # The last sample, whole, and the older one last asked for, with the logs
+  # of its processes by pid.
   getter last : Snapshot
   @recalled : Snapshot
   @recalled_at : Int32
+  @recalled_logs : Hash(UInt64, Log)
 
-  def initialize(first : Snapshot, @limit : Int32)
-    @samples = [] of Snapshot
+  def initialize(first : Snapshot, @limit : Int32 = FINE, @block : UInt64 = BLOCK, @reach : UInt64 = REACH)
+    @coarse = [] of Kept
+    @fine = [] of Kept
     @count = 0
+    @entries = Entries.new
     @logs = [] of Log
+    @blanks = [] of Log
     @running = Hash(UInt64, Log).new
+    @events = [] of Event
+    @thinned = -1
+    @begins = 0
+    @held = -1
     @last = first
     @recalled = first
-    @recalled_at = 0
+    @recalled_at = -1
+    @recalled_logs = Hash(UInt64, Log).new
     add(first)
   end
 
+  # How many samples are kept.
   def size : Int32
-    @samples.size
+    @coarse.size + @fine.size
   end
 
-  def add(sample : Snapshot) : Nil
-    at = @count
-    @count += 1
-    @last = sample
-    @samples << sample.with(NOBODY)
-    @samples.shift if @samples.size > @limit
-    sample.processes.each do |row|
-      log = @running[row.pid]?
-      if log.is_a?(Log) && log.started == row.started && log.last == at - 1
-        log.add(row, at)
-      else
-        log = Log.new(row, at)
-        @running[row.pid] = log
-        @logs << log
-      end
-    end
-    forget(@count - @samples.size)
+  # The numbers of the last sample and of the oldest.
+  def newest : Int32
+    @count - 1
   end
 
-  private def forget(oldest : Int32) : Nil
-    ended = false
-    @logs.each do |log|
-      log.forget(oldest)
-      ended = true if log.last < oldest
+  def oldest : Int32
+    kept(0).number
+  end
+
+  private def kept(index : Int32) : Kept
+    index < @coarse.size ? @coarse[index] : @fine[index - @coarse.size]
+  end
+
+  # The number of the kept sample *index*, counted from the oldest.
+  def number(index : Int32) : Int32
+    kept(index).number
+  end
+
+  # Where sample *number* is among those kept, or the first after it.
+  def index(number : Int32) : Int32
+    first = @fine[0].number
+    return @coarse.size + (number > newest ? newest : number) - first if number >= first
+    first_coarse { |kept| kept.number >= number }
+  end
+
+  # The first kept sample not before *time*, or the last there is.
+  def number_at(time : UInt64) : Int32
+    index = first_coarse { |kept| kept.sample.time >= time }
+    return @coarse[index].number if index < @coarse.size
+    @fine.each { |kept| return kept.number if kept.sample.time >= time }
+    newest
+  end
+
+  private def first_coarse(& : Kept -> Bool) : Int32
+    low = 0
+    high = @coarse.size
+    while low < high
+      middle = (low + high) // 2
+      (yield @coarse[middle]) ? (high = middle) : (low = middle + 1)
     end
-    return unless ended
-    kept = [] of Log
-    running = Hash(UInt64, Log).new
-    @logs.each do |log|
-      next if log.last < oldest
-      kept << log
-      running[log.pid] = log if log.last == @count - 1
+    low
+  end
+
+  # Of the samples from number *from* to before *to* the kept one in which the
+  # processor was busiest, or the next where none is kept.
+  def busiest(from : Int32, to : Int32) : Int32
+    best = index(from)
+    at = best + 1
+    while at < size && kept(at).number < to
+      best = at if kept(at).sample.cpu > kept(best).sample.cpu
+      at += 1
     end
-    @logs = kept
-    @running = running
+    kept(best).number
+  end
+
+  # Keeps sample *number*, or none in particular with -1.
+  def hold(number : Int32) : Nil
+    @held = number
     nil
   end
 
-  # The sample *back* before the last, as it was.
-  def sample(back : Int32) : Snapshot
-    return @last if back <= 0
-    at = @count - 1 - back
-    if @recalled_at != at || @recalled.processes.empty?
+  def add(sample : Snapshot) : Nil
+    fresh = [] of Event
+    at = @count
+    @count += 1
+    @last = sample
+    @fine << Kept.new(at, sample.with(NOBODY))
+    sample.processes.each do |row|
+      log = @running[row.pid]?
+      if log.is_a?(Log) && log.started == row.started
+        log.add(row, at)
+      else
+        fresh << finish(log, at, sample.time) if log.is_a?(Log)
+        # What started it is older, and its end is seen to only below.
+        origin = @running[row.parent]?
+        log = blank
+        log.begin(row, at, origin.is_a?(Log) && origin.started < row.started ? origin.name : "")
+        @running[row.pid] = log
+        @logs << log
+        fresh << Event.new(false, at, row.started, row.pid, row.name, row.started, log.origin) if at > 0
+      end
+    end
+    # Whoever is still in it and not in the sample has ended.
+    if @running.size > sample.processes.size
+      running = Hash(UInt64, Log).new
+      @running.each { |pid, log| log.last == at ? (running[pid] = log) : (fresh << finish(log, at, sample.time)) }
+      @running = running
+    end
+    fresh.sort_in_place { |a, b| a.time == b.time ? b.pid <=> a.pid : a.time <=> b.time }
+    fresh.each { |event| @events << event }
+    while @events.size > EVENTS
+      @events.shift
+    end
+    age if @fine.size > @limit
+    forget
+  end
+
+  # A log to begin. They are made many at once and used again: by itself, each
+  # would keep a page of the garbage it was made in.
+  private def blank : Log
+    64.times { @blanks << Log.new(@entries) } if @blanks.empty?
+    @blanks.pop
+  end
+
+  private def finish(log : Log, at : Int32, time : UInt64) : Event
+    Event.new(true, at, time, log.pid, log.name, log.started, log.origin)
+  end
+
+  # The oldest of the last samples goes to those of which one a block is
+  # kept, the busiest, and the one that is looked at besides.
+  private def age : Nil
+    kept = @fine.shift
+    # Where the busiest of the same block is.
+    best = -1
+    index = @coarse.size - 1
+    while index >= 0 && @coarse[index].sample.time // @block == kept.sample.time // @block
+      best = index if best < 0 || bustle(@coarse[index].sample) >= bustle(@coarse[best].sample)
+      index -= 1
+    end
+    if best < 0
+      thin(kept.number)
+    elsif bustle(kept.sample) > bustle(@coarse[best].sample)
+      @coarse.delete_at(best) if @coarse[best].number != @held
+    elsif kept.number != @held
+      return
+    end
+    @coarse << kept
+    nil
+  end
+
+  # Takes out of the logs what was about samples no longer kept, now that a
+  # block is over and *following* begins the next.
+  private def thin(following : Int32) : Nil
+    return if @coarse.empty?
+    numbers = [] of Int32
+    index = @coarse.size - 1
+    while index > 0 && @coarse[index - 1].number > @thinned
+      index -= 1
+    end
+    while index < @coarse.size
+      numbers << @coarse[index].number
+      index += 1
+    end
+    done = numbers[numbers.size - 1]
+    numbers << following
+    @logs.each { |log| log.thin(@thinned, numbers) }
+    # One that came and went between two kept samples is in none.
+    drop { |log| log.last < following && log.first > @thinned && !log.in_any?(numbers) }
+    @thinned = done
+    nil
+  end
+
+  private def drop(& : Log -> Bool) : Nil
+    left = [] of Log
+    @logs.each do |log|
+      if yield log
+        log.release
+        @blanks << log
+      else
+        left << log
+      end
+    end
+    @logs = left
+    nil
+  end
+
+  # Drops the samples that are too old, and what was only in them.
+  private def forget : Nil
+    while !@coarse.empty? && @last.time - @coarse[0].sample.time > @reach
+      @coarse.shift
+    end
+    first = oldest
+    return if first == @begins
+    @begins = first
+    drop { |log| log.last < first }
+    @logs.each { |log| log.forget(first) }
+    while !@events.empty? && @events[0].at <= first
+      @events.shift
+    end
+    nil
+  end
+
+  # Sample *number* as it was.
+  def sample(number : Int32) : Snapshot
+    return @last if number >= newest
+    if @recalled_at != number
       rows = [] of ProcessRow
-      @logs.each { |log| rows << log.row(at) if log.there?(at) }
-      @recalled = @samples[@samples.size - 1 - back].with(rows)
-      @recalled_at = at
+      @recalled_logs = Hash(UInt64, Log).new
+      @logs.each do |log|
+        next unless log.there?(number)
+        rows << log.row(number)
+        @recalled_logs[log.pid] = log
+      end
+      @recalled = outline(number).with(rows)
+      @recalled_at = number
     end
     @recalled
   end
 
   # The same without its processes, which costs nothing.
-  def outline(back : Int32) : Snapshot
-    @samples[@samples.size - 1 - back]
+  def outline(number : Int32) : Snapshot
+    kept(index(number)).sample
   end
 
-  # The memory each process in the sample *back* before the last had in the
-  # oldest one it was in, by pid.
-  def first_memories(back : Int32) : Hash(UInt64, UInt64)
-    at = @count - 1 - back
-    list = Hash(UInt64, UInt64).new
-    @logs.each { |log| list[log.pid] = log.first_memory if log.there?(at) }
-    list
+  private def log_of(row : ProcessRow) : Log?
+    log = @running[row.pid]?
+    return log if log.is_a?(Log) && log.started == row.started
+    log = @recalled_logs[row.pid]?
+    log.is_a?(Log) && log.pid == row.pid && log.started == row.started && !log.released? ? log : nil
+  end
+
+  # The memory a process had in the oldest sample it was in.
+  def first_memory(row : ProcessRow) : UInt64
+    log = log_of(row)
+    log.is_a?(Log) ? log.first_memory : row.memory
   end
 
   # The memory of each program in the oldest sample.
   def first_programs : Hash(String, UInt64)
-    oldest = @count - @samples.size
+    first = oldest
     list = Hash(String, UInt64).new
-    @logs.each { |log| list[log.name] = (list[log.name]? || 0_u64) + log.first_memory if log.there?(oldest) }
+    @logs.each { |log| list[log.name] = (list[log.name]? || 0_u64) + log.first_memory if log.there?(first) }
     list
   end
 
-  # What started and ended after the oldest sample and up to the one *back*
-  # before the last, the last first. A process that came and went between two
-  # samples was never seen.
-  def events(back : Int32) : Array(Event)
-    oldest = @count - @samples.size
-    now = @count - 1 - back
+  # What started and ended up to sample *number*, the last first. A process
+  # that came and went between two samples was never seen.
+  def events(number : Int32) : Array(Event)
     list = [] of Event
-    @logs.each do |log|
-      next if log.first > now
-      parent = ""
-      starts = log.first > oldest
-      ends = log.last < now
-      parent = parent_of(log) if starts || ends
-      list << Event.new(false, log.started, log.pid, log.name, log.started, parent) if starts
-      list << Event.new(true, @samples[log.last + 1 - oldest].time, log.pid, log.name, log.started, parent) if ends
+    index = @events.size - 1
+    while index >= 0
+      list << @events[index] if @events[index].at <= number
+      index -= 1
     end
-    list.sort_in_place { |a, b| a.time == b.time ? a.pid <=> b.pid : b.time <=> a.time }
     list
   end
 
-  # A parent is older than its child; a younger one got its pid later.
-  private def parent_of(child : Log) : String
-    found = @logs.find { |log| log.pid == child.parent && log.started < child.started }
-    found.is_a?(Log) ? found.name : ""
+  # The load of the processes *rows* together, in each of the *count* kept
+  # samples up to *number*, oldest first.
+  def loads(rows : Array(ProcessRow), number : Int32, count : Int32) : Array(Float64)
+    at = numbers(number, count)
+    sums = at.map { |_| 0.0 }
+    rows.each do |row|
+      log = log_of(row)
+      log.add_loads(sums, at) if log.is_a?(Log)
+    end
+    sums
   end
 
-  # The load of process *row*, or of all *programs* of its name, in the
-  # *count* samples up to the one *back* before the last, oldest first.
-  def loads(row : ProcessRow, programs : Bool, back : Int32, count : Int32) : Array(Float64)
-    room = @samples.size - back
-    count = room if count > room
-    sums = Array(Float64).new(count)
-    count.times { sums << 0.0 }
-    return sums if count == 0
-    from = @count - back - count
-    if programs
-      @logs.each { |log| log.add_loads(sums, from) if log.name == row.name }
-      return sums
-    end
-    log = @running[row.pid]?
-    log = @logs.find { |other| other.pid == row.pid && other.started == row.started } unless log.is_a?(Log) && log.started == row.started
-    log.add_loads(sums, from) if log.is_a?(Log)
+  # The same of every process that has or had this name.
+  def program_loads(name : String, number : Int32, count : Int32) : Array(Float64)
+    at = numbers(number, count)
+    sums = at.map { |_| 0.0 }
+    @logs.each { |log| log.add_loads(sums, at) if log.name == name }
     sums
+  end
+
+  private def numbers(number : Int32, count : Int32) : Array(Int32)
+    last = index(number)
+    from = last - count + 1
+    from = 0 if from < 0
+    list = Array(Int32).new(last - from + 1)
+    while from <= last
+      list << kept(from).number
+      from += 1
+    end
+    list
   end
 end

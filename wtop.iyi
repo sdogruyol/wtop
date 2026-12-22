@@ -48,11 +48,13 @@ def start(sampler : Sampler) : State
   end
 end
 
-def refresh(sampler : Sampler, state : State) : Nil
-  # One refused reading leaves the last one on the screen.
+# Takes the next sample, the *second* of all or a later one, and answers
+# whether there was one: a refused reading leaves the last on the screen.
+def refresh(sampler : Sampler, state : State, second : Bool) : Bool
   snapshot = sampler.sample
-  state.update(snapshot) if snapshot.is_a?(Snapshot)
-  nil
+  return false unless snapshot.is_a?(Snapshot)
+  second ? state.begin_with(snapshot) : state.update(snapshot)
+  true
 end
 
 # Ends the processes the person said yes to, and answers whether any did.
@@ -150,7 +152,7 @@ def once(columns : Int32, rows : Int32) : Nil
   sampler = Sampler.new(Process.executable || "")
   state = start(sampler)
   sleep 500
-  refresh(sampler, state)
+  refresh(sampler, state, true)
   describe(state)
   frame(state, columns, rows).each { |line| puts line }
 end
@@ -178,6 +180,7 @@ def watch(sampler : Sampler, state : State) : Nil
     running = true
     # Whether something happened since the last frame.
     stale = true
+    second = true
     while running
       if stale
         rows, columns = size
@@ -202,7 +205,7 @@ def watch(sampler : Sampler, state : State) : Nil
       when timeout(wait.to_i32)
       end
       if now_ms >= due
-        refresh(sampler, state)
+        second = false if refresh(sampler, state, second)
         tidy
         stale = true
         due = now_ms + state.interval

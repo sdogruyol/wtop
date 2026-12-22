@@ -1,0 +1,68 @@
+# What the graphs are drawn from: a few numbers of every sample, for as far
+# back as one can go.
+module wtop/track
+
+import std/int
+import std/float
+import wtop/sampling::{Snapshot}
+
+pub struct Point
+  getter cpu : Float32
+  getter memory : Float32
+  getter down : Float32
+  getter up : Float32
+
+  def initialize(snapshot : Snapshot)
+    memory = snapshot.memory
+    @cpu = snapshot.cpu.to_f32
+    @memory = memory.total == 0_u64 ? 0.0_f32 : (memory.used.to_f64 * 100.0 / memory.total.to_f64).to_f32
+    @down = snapshot.network.down.to_f32
+    @up = snapshot.network.up.to_f32
+  end
+end
+
+pub class Track
+  # One for each sample from number *first* on.
+  @points : Array(Point)
+  getter first : Int32
+
+  def initialize(@first : Int32)
+    @points = [] of Point
+  end
+
+  # Those before sample *oldest* are dropped.
+  def add(point : Point, oldest : Int32) : Nil
+    @points << point
+    while @first < oldest && !@points.empty?
+      @points.shift
+      @first += 1
+    end
+    nil
+  end
+
+  # The highest value of each *scale* samples, *count* times and the last with
+  # sample *newest* in it, oldest first. The samples are told off by their
+  # numbers, so a peak stands still while others follow it.
+  def peaks(newest : Int32, scale : Int32, count : Int32, & : Point -> Float32) : Array(Float64)
+    last = newest // scale
+    group = last - count + 1
+    group = @first // scale if group < @first // scale
+    list = [] of Float64
+    while group <= last
+      at = group * scale - @first
+      to = at + scale
+      at = 0 if at < 0
+      to = newest + 1 - @first if to > newest + 1 - @first
+      to = @points.size if to > @points.size
+      most = 0.0_f32
+      while at < to
+        value = yield @points[at]
+        most = value if value > most
+        at += 1
+      end
+      list << most.to_f64
+      group += 1
+    end
+    list
+  end
+end

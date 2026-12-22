@@ -3,22 +3,24 @@ module tests/past_test
 import std/int
 import std/float
 import wtop/counters::{GpuInfo}
-import wtop/past::{Event, Past}
+import wtop/past::{Event, Past, Pool}
 import wtop/sampling::{DiskRow, NetworkRow, ProcessRow, Snapshot}
 import wtop/winapi::{MemoryInfo}
 
-def snapshot(rows : Array(ProcessRow), at : Int32) : Snapshot
+def snapshot(rows : Array(ProcessRow), at : Int32, cpu : Float64 = 0.0) : Snapshot
   Snapshot.new(
-    time: at.to_u64, uptime: 0_u64, cpu: at.to_f64, mhz: 0, cores: [] of Float64,
+    time: at.to_u64, uptime: 0_u64, cpu: cpu, mhz: 0, cores: [] of Float64,
     memory: MemoryInfo.new(0_u64, 0_u64, 0_u64, 0_u64, 0_u64), processes: rows,
     disks: [] of DiskRow, network: NetworkRow.new("", 0.0, 0.0), gpus: [] of GpuInfo
   )
 end
 
-def row(pid : Int32, cpu : Float64, started : Int32 = 0, name : String = "p", pages : Int32 = 1) : ProcessRow
-  ProcessRow.new(pid.to_u64, name, pid, cpu, pages.to_u64 * 4096_u64, started.to_u64, parent: 4_u64, io: cpu * 1024.0,
-    gpu: cpu / 2.0, handles: 70_000 + pid, priority: 8, gpu_memory: pages.to_u64 * 8192_u64,
-    down: pid % 8 == 0 ? -1.0 : cpu * 3.0, up: pid % 8 == 0 ? -1.0 : cpu, suspended: cpu == 0.25)
+# All of it differs by enough to be told of an hour later. *drawn* is what it
+# has the GPU and the network do.
+def row(pid : Int32, cpu : Float64, started : Int32 = 0, name : String = "p", megabytes : Int32 = 1, drawn : Float64 = cpu) : ProcessRow
+  ProcessRow.new(pid.to_u64, name, pid, cpu, megabytes.to_u64 << 20, started.to_u64, parent: 4_u64, io: cpu * 65536.0,
+    gpu: drawn / 2.0, handles: 70_000 + pid, priority: 8, gpu_memory: (drawn * 4.0).to_u64 << 20,
+    down: pid % 8 == 0 ? -1.0 : drawn * 32768.0, up: pid % 8 == 0 ? -1.0 : drawn * 16384.0, suspended: cpu == 0.25)
 end
 
 def text(row : ProcessRow) : String
@@ -41,60 +43,205 @@ class Dice
   end
 end
 
+# Which of *whole* are to be kept: the last *limit*, and before them the
+# busiest of every *block* until they are older than *reach*.
+def expected(whole : Array(Snapshot), limit : Int32, block : Int32, reach : Int32, held : Int32) : Array(Int32)
+  numbers = [] of Int32
+  last = whole[whole.size - 1].time
+  whole.each_with_index do |sample, at|
+    next if last - sample.time > reach.to_u64
+    if at >= whole.size - limit || at == held
+      numbers << at
+      next
+    end
+    best = at
+    whole.each_with_index do |other, i|
+      next if i >= whole.size - limit || other.time // block.to_u64 != sample.time // block.to_u64
+      best = i if other.cpu > whole[best].cpu || (other.cpu == whole[best].cpu && i < best)
+    end
+    numbers << at if best == at
+  end
+  numbers
+end
+
+def sum(sample : Snapshot, & : ProcessRow -> Bool) : Float64
+  total = 0.0
+  sample.processes.each { |row| total += row.cpu if yield row }
+  total
+end
+
 # Processes come, go, change or do nothing, and pids are given again; every
-# sample is also kept whole, and the past must tell the same.
+# sample is also kept whole, and the past must tell the same of those it has.
 test "the past is what it was" do
   dice = Dice.new(7_u64)
-  whole = [] of Snapshot
   rows = [row(4, 0.0)]
-  past = Past.new(snapshot(rows, 0), 25)
-  whole << snapshot(rows, 0)
-  (1..120).each do |at|
-    kept = [] of ProcessRow
+  whole = [snapshot(rows, 0)]
+  past = Past.new(whole[0], 25, 10_u64, 120_u64)
+  held = -1
+  (1..260).each do |at|
+    now = [] of ProcessRow
     rows.each do |old|
       next if dice.roll(12) == 0
-      kept << (dice.roll(3) == 0 ? row(old.pid.to_i32, dice.roll(64).to_f64 / 4.0, old.started.to_i32, old.name, dice.roll(5)) : old)
+      # Either of the two may change without the other.
+      cpu = dice.roll(3) == 0 ? dice.roll(64).to_f64 / 4.0 : old.cpu
+      drawn = dice.roll(5) == 0 ? dice.roll(64).to_f64 / 4.0 : old.gpu * 2.0
+      now << row(old.pid.to_i32, cpu, old.started.to_i32, old.name, cpu == old.cpu ? (old.memory >> 20).to_i32 : dice.roll(5), drawn)
     end
     3.times do
       pid = 4 + dice.roll(12) * 4
-      kept << row(pid, dice.roll(8).to_f64, at, "p#{dice.roll(3)}") unless kept.any? { |other| other.pid == pid.to_u64 }
+      now << row(pid, dice.roll(8).to_f64, at, "p#{dice.roll(3)}") unless now.any? { |other| other.pid == pid.to_u64 }
     end
-    rows = kept
-    past.add(snapshot(rows, at))
-    whole << snapshot(rows, at)
-    whole.shift if whole.size > 25
-    assert_eq whole.size, past.size
-    next if at % 10 != 0
-    whole.size.times do |back|
-      then_ = whole[whole.size - 1 - back]
-      assert_eq then_.time, past.outline(back).time
-      assert_eq texts(then_.processes), texts(past.sample(back).processes)
-      next if back % 6 != 0
-      then_.processes.each do |one|
-        [false, true].each do |programs|
-          expected = [] of Float64
-          whole.each_with_index do |sample, i|
-            next if i > whole.size - 1 - back || i < whole.size - back - 9
-            sum = 0.0
-            sample.processes.each { |other| sum += other.cpu if programs ? other.name == one.name : other.same?(one) }
-            expected << sum
-          end
-          assert_eq expected, past.loads(one, programs, back, 9)
-        end
+    rows = now
+    whole << snapshot(rows, at, dice.roll(100).to_f64)
+    past.add(whole[at])
+    numbers = [] of Int32
+    past.size.times { |i| numbers << past.number(i) }
+    assert_eq expected(whole, 25, 10, 120, held), numbers
+    if at == 60
+      # One not the busiest of its time is looked at from here on.
+      held = 47
+      past.hold(held)
+    end
+    next if at % 26 != 0
+    numbers.each_with_index do |number, index|
+      sample = whole[number]
+      assert_eq index, past.index(number)
+      assert_eq sample.time, past.outline(number).time
+      assert_eq texts(sample.processes), texts(past.sample(number).processes)
+      next if index % 7 != 0
+      before = numbers[index < 8 ? 0 : index - 8, index < 8 ? index + 1 : 9]
+      sample.processes.each do |one|
+        own = before.map { |i| sum(whole[i]) { |other| other.same?(one) } }
+        named = before.map { |i| sum(whole[i]) { |other| other.name == one.name } }
+        assert_eq own, past.loads([one], number, 9)
+        assert_eq named, past.program_loads(one.name, number, 9)
       end
+      assert_eq before.map { |i| sum(whole[i]) { |_| true } }, past.loads(sample.processes, number, 9) if sample.processes.empty?
+    end
+  end
+  assert past.oldest >= 140 && past.size < 40
+end
+
+test "a moment is found by its time, and the busiest between two" do
+  rows = [row(4, 1.0)]
+  past = Past.new(snapshot(rows, 0), 10, 10_u64, 1000_u64)
+  (1..99).each { |at| past.add(snapshot(rows, at, at % 10 == 7 ? 90.0 : (at == 95 ? 95.0 : 5.0))) }
+  # 7, 17, ... 87 and the last ten.
+  assert_eq 9 + 10, past.size
+  assert_eq [17, 27, 91, 99], [past.number_at(10_u64), past.number_at(18_u64), past.number_at(91_u64), past.number_at(500_u64)]
+  assert_eq [7, 95, 97, 27, 99], [past.busiest(0, 9), past.busiest(80, 100), past.busiest(96, 98), past.busiest(20, 24), past.busiest(99, 100)]
+end
+
+test "a process that ended is there for as long as a sample has it" do
+  past = Past.new(snapshot([row(4, 1.0), row(8, 2.0)], 0), 3, 10_u64, 2_u64)
+  past.add(snapshot([row(4, 1.0)], 1))
+  past.add(snapshot([row(4, 1.0)], 2))
+  assert_eq [2, 1, 1], [past.sample(0).processes.size, past.sample(1).processes.size, past.sample(2).processes.size]
+  assert_eq [3.0, 1.0, 1.0], past.program_loads("p", 2, 5)
+  past.add(snapshot([row(4, 1.0)], 3))
+  assert_eq 1, past.oldest
+  assert_eq [1.0, 1.0, 1.0], past.program_loads("p", 3, 5)
+end
+
+test "small changes are forgotten with time, and never add up" do
+  creeping = (0..99).map { |at| ProcessRow.new(4_u64, "p", 10, 2.0 + at.to_f64 / 100.0, (100_u64 << 20) + (at.to_u64 << 17), 0_u64, handles: 100 + at, gpu: 1.0 + at.to_f64 / 100.0, gpu_memory: at.to_u64 << 17) }
+  past = Past.new(snapshot([creeping[0]], 0), 10, 10_u64, 1000_u64)
+  (1..99).each { |at| past.add(snapshot([creeping[at]], at, at % 10 == 7 ? 90.0 : 5.0)) }
+  past.size.times do |i|
+    number = past.number(i)
+    told = past.sample(number).processes[0]
+    assert (told.cpu - creeping[number].cpu).abs < 0.051
+    assert (told.gpu - creeping[number].gpu).abs < 0.051
+    assert (told.memory.to_i64 - creeping[number].memory.to_i64).abs < 1_i64 << 20
+    assert (told.gpu_memory.to_i64 - creeping[number].gpu_memory.to_i64).abs < 1_i64 << 20
+    assert (told.handles - creeping[number].handles).abs <= creeping[number].handles // 20 + 1
+    # The last ones are as they were.
+    assert_eq creeping[number].memory, told.memory if number >= 90
+    assert_eq creeping[number].gpu_memory, told.gpu_memory if number >= 90
+  end
+end
+
+# A process of which only number *which* is not as usual, *much* or more.
+def odd(which : Int32, much : Int32) : ProcessRow
+  rate = much.to_f64 * 65536.0
+  unknown = which == 10 ? -1.0 : 0.0
+  ProcessRow.new(4_u64, "p", which == 0 ? 10 + much : 10, which == 1 ? 1.0 + much.to_f64 : 1.0, (which == 2 ? 100 + much : 100).to_u64 << 20,
+    0_u64, io: which == 3 ? rate : 0.0, gpu: which == 4 ? much.to_f64 : 0.0, handles: which == 5 ? 100 + much * 10 : 100,
+    priority: which == 6 ? 8 + much : 8, gpu_memory: which == 7 ? much.to_u64 << 20 : 0_u64, down: which == 8 ? rate : unknown,
+    up: which == 9 ? rate : unknown, suspended: which == 11)
+end
+
+test "every number of a process is remembered by itself" do
+  rows = [] of ProcessRow
+  12.times { |which| 3.times { |much| rows << odd(which, much) } }
+  # Every sample is the only one of its time, and so kept.
+  past = Past.new(snapshot([rows[0]], 0), 3, 1_u64, 1000_u64)
+  (1...rows.size).each { |at| past.add(snapshot([rows[at]], at)) }
+  assert_eq rows.map { |row| text(row) }, (0...rows.size).map { |at| text(past.sample(at).processes[0]) }
+end
+
+struct Note
+  property before : Int32
+  getter at : Int32
+
+  def initialize(@at : Int32)
+    @before = -1
+  end
+
+  def like?(other : Note) : Bool
+    false
+  end
+
+  def near?(other : Note) : Bool
+    false
+  end
+end
+
+test "what is let go of is room for others" do
+  pool = Pool(Note).new
+  most = 0
+  5.times do |round|
+    last = -1
+    1500.times do |at|
+      last = pool.add(last, Note.new(at))
+      most = last if last > most
+    end
+    at = [] of Int32
+    pool.each_back(last, [3, 700, 1499]) { |i, note| at << note.at }
+    assert_eq [1499, 700, 3], at
+    pool.forget(last, 1000)
+    assert_eq [1000, 1000, 1499], [0, 1000, 1499].map { |number| pool[pool.place(last, number)].at }
+    last = pool.thin(last, 1000, [1200, 1499])
+    assert_eq [1000, 1200, 1499], [1199, 1498, 1499].map { |number| pool[pool.place(last, number)].at }
+    pool.release(last)
+  end
+  assert_eq 1499, most
+end
+
+test "a small change is told as it was while every sample is kept" do
+  before = row(4, 1.0, 0, "p", 100)
+  after = ProcessRow.new(4_u64, "p", before.threads, 1.01, before.memory + 40960_u64, 0_u64, parent: 4_u64, io: before.io, gpu: before.gpu,
+    handles: before.handles, priority: 8, gpu_memory: before.gpu_memory + 40960_u64, down: before.down, up: before.up)
+  past = Past.new(snapshot([before], 0), 12, 10_u64, 1000_u64)
+  (1..60).each do |at|
+    past.add(snapshot([at < 5 ? before : after], at, at % 10 == 3 ? 90.0 : 5.0))
+    ((at > 16 ? at - 11 : 5)..at).each do |number|
+      assert_eq after.memory, past.sample(number).processes[0].memory
+      assert_eq after.gpu_memory, past.sample(number).processes[0].gpu_memory
     end
   end
 end
 
-test "a process that ended is there for as long as a sample has it" do
-  past = Past.new(snapshot([row(4, 1.0), row(8, 2.0)], 0), 3)
-  past.add(snapshot([row(4, 1.0)], 1))
-  past.add(snapshot([row(4, 1.0)], 2))
-  assert_eq [2, 1, 1], [past.sample(2).processes.size, past.sample(1).processes.size, past.sample(0).processes.size]
-  assert_eq [2.0, 0.0, 0.0], past.loads(row(8, 0.0), false, 0, 5)
-  past.add(snapshot([row(4, 1.0)], 3))
-  assert_eq 1, past.sample(2).processes.size
-  assert_eq [0.0, 0.0, 0.0], past.loads(row(8, 0.0), false, 0, 5)
+test "how much memory a process had at first" do
+  past = Past.new(snapshot([row(4, 1.0, 0, "p", 10)], 0), 3, 10_u64, 25_u64)
+  (1..60).each do |at|
+    past.add(snapshot([row(4, 1.0, 0, "p", 10 + at), row(8, 1.0, 9, "q", 7)], at, at % 10 == 6 ? 90.0 : 5.0))
+    one = past.last.processes[0]
+    assert_eq (10 + past.oldest).to_u64 << 20, past.first_memory(one)
+    assert_eq 7_u64 << 20, past.first_memory(past.last.processes[1])
+    assert_eq (10 + past.oldest).to_u64 << 20, past.first_programs["p"]
+  end
+  assert_eq 36, past.oldest
 end
 
 def said(event : Event) : String
@@ -103,17 +250,29 @@ end
 
 test "what started and ended, and by whom" do
   shell = row(4, 1.0, 0, "shell")
-  past = Past.new(snapshot([shell, row(8, 1.0, 0, "old")], 0), 4)
+  past = Past.new(snapshot([shell, row(8, 1.0, 0, "old")], 0), 4, 10_u64, 3_u64)
   assert past.events(0).empty?
   past.add(snapshot([shell, row(12, 1.0, 1, "job")], 1))
   past.add(snapshot([shell], 2))
   # The pid is given again.
   past.add(snapshot([shell, row(12, 1.0, 3, "other")], 3))
-  assert_eq ["3 +other 12 by shell", "2 -job 12 by shell", "1 -old 8 by ", "1 +job 12 by shell"], past.events(0).map { |event| said(event) }
+  assert_eq ["3 +other 12 by shell", "2 -job 12 by shell", "1 -old 8 by ", "1 +job 12 by shell"], past.events(3).map { |event| said(event) }
   # As it was seen then.
-  assert_eq ["1 -old 8 by ", "1 +job 12 by shell"], past.events(2).map { |event| said(event) }
-  assert past.events(3).empty?
+  assert_eq ["1 -old 8 by ", "1 +job 12 by shell"], past.events(1).map { |event| said(event) }
+  assert past.events(0).empty?
   # What the oldest sample has is not known to have started.
   past.add(snapshot([shell, row(12, 1.0, 3, "other")], 4))
-  assert_eq ["3 +other 12 by shell", "2 -job 12 by shell"], past.events(0).map { |event| said(event) }
+  assert_eq 1, past.oldest
+  assert_eq ["3 +other 12 by shell", "2 -job 12 by shell"], past.events(4).map { |event| said(event) }
+end
+
+# One that came and went between two samples that are kept is in none of
+# them, and still told of.
+test "a short life is remembered" do
+  shell = row(4, 1.0, 0, "shell")
+  past = Past.new(snapshot([shell], 0), 3, 10_u64, 1000_u64)
+  (1..40).each { |at| past.add(snapshot(at == 14 ? [shell, row(8, 1.0, 14, "blink")] : [shell], at, at % 10 == 0 ? 50.0 : 1.0)) }
+  assert_eq ["15 -blink 8 by shell", "14 +blink 8 by shell"], past.events(40).map { |event| said(event) }
+  assert_eq [0.0], past.program_loads("blink", 20, 1)
+  past.size.times { |i| assert_eq 1, past.sample(past.number(i)).processes.size }
 end

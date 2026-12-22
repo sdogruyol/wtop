@@ -4,7 +4,8 @@ import itui/src/tui::{Ansi, KeyEvent}
 import wtop/counters::{GpuInfo}
 import wtop/monitor::{Grouping, Heading, Place, State, SortKey}
 import wtop/sampling::{DiskRow, NetworkRow, Snapshot, ProcessRow}
-import wtop/view::{battery_text, frame, rate_text, size_text, span_text, uptime_text}
+import wtop/past::{span_text}
+import wtop/view::{battery_text, clock_text, frame, rate_text, size_text, uptime_text}
 import wtop/services::{Service}
 import wtop/sockets::{Socket}
 import wtop/winapi::{Battery, MemoryInfo, ProcessDetails}
@@ -50,6 +51,10 @@ end
 
 def type(state : State, keys : String) : Nil
   KeyEvent.parse_all(keys).each { |key| state.press(key) }
+end
+
+def seconds_ago(state : State) : Int32
+  ((state.now - state.snapshot.time) // SECOND).to_i32
 end
 
 def pids(state : State) : Array(UInt64)
@@ -193,10 +198,10 @@ test "going back shows an old sample, which stays while new ones come" do
   assert_eq "new.exe", s.lines[0].row.name
   type(s, "[[")
   assert_eq "old.exe", s.lines[0].row.name
-  assert_eq 3, s.seconds_ago
+  assert_eq 3, seconds_ago(s)
   s.update(snapshot([row(4, "newer.exe", 1.0, 1)], at: 5))
   assert_eq "old.exe", s.lines[0].row.name
-  assert_eq 5, s.seconds_ago
+  assert_eq 5, seconds_ago(s)
   type(s, "[]")
   assert_eq "mid.exe", s.lines[0].row.name
   type(s, " ")
@@ -222,7 +227,7 @@ test "b goes to the busiest sample, of what the table is sorted by" do
   s.update(snapshot([row(4, "now.exe", 1.0, 1)], at: 3))
   type(s, "b")
   assert_eq "busy.exe", s.lines[0].row.name
-  assert_eq 2, s.seconds_ago
+  assert_eq 2, seconds_ago(s)
   assert s.notice.includes?("CPU was busiest here, at 95%, in the last 3 s")
   type(s, "mb")
   assert_eq "full.exe", s.lines[0].row.name
@@ -236,15 +241,113 @@ test "b goes to the busiest sample, of what the table is sorted by" do
   assert s.notice.includes?("GPU was busiest here, at 80%")
 end
 
-test "the past is bounded, and a held sample moves up when it falls out" do
+test "a held sample stays for an hour, and moves up when it is older" do
   s = state([row(1, "first.exe", 1.0, 1)])
   type(s, " ")
-  400.times { |i| s.update(snapshot([row(2, "later.exe", 1.0, 1)], at: i + 1)) }
+  3600.times { |i| s.update(snapshot([row(2, "later.exe", 1.0, 1)], at: i + 1)) }
+  assert_eq "first.exe", s.lines[0].row.name
+  assert_eq 3600, seconds_ago(s)
+  s.update(snapshot([row(2, "later.exe", 1.0, 1)], at: 3601))
   assert s.paused
   assert_eq "later.exe", s.lines[0].row.name
-  assert_eq 299, s.seconds_ago
-  # The graphs end at the sample on the screen too.
-  assert_eq 400 - 299, s.points(2000).size
+  assert seconds_ago(s) <= 3600 && seconds_ago(s) > 3580
+end
+
+# *count* samples a second apart, quiet but for those at *peaks*.
+def spiky(count : Int32, peaks : Array(Int32)) : State
+  s = state([row(1, "idle.exe", 0.0, 1)])
+  (1..count).each do |at|
+    peak = peaks.includes?(at)
+    s.update(snapshot([row(peak ? at : 1, peak ? "peak.exe" : "idle.exe", 1.0, 1)], at: at, cpu: peak ? 90.0 : 5.0))
+  end
+  frame(s, 120, 40)
+  s
+end
+
+def click(state : State, x : Int32, y : Int32) : Nil
+  type(state, "\e[<0;#{x};#{y}M")
+end
+
+test "a click on a peak of the graph goes to that moment" do
+  s = spiky(60, [41])
+  # Two samples a cell, the last at the right edge.
+  x = s.plot.left + s.plot.width - 1 - (60 - 41) // 2
+  click(s, x, s.plot.top + 2)
+  assert s.paused
+  assert_eq "peak.exe", s.lines[0].row.name
+  assert_eq 19, seconds_ago(s)
+  assert_eq x - s.plot.left, s.mark
+  rows = frame(s, 120, 40).map { |line| Ansi.strip(line).chars }
+  assert_eq '│', rows[s.plot.top - 1][x - 1]
+  # The peak and the quiet second after it.
+  assert_eq '⣧', rows[s.plot.top + s.plot.height - 2][x - 1]
+  # The graph stands still while samples come.
+  s.update(snapshot([row(1, "idle.exe", 1.0, 1)], at: 61))
+  frame(s, 120, 40)
+  assert_eq x - s.plot.left, s.mark
+  # There was nothing yet at the left edge.
+  type(s, " ")
+  click(s, s.plot.left, s.plot.top)
+  assert !s.paused
+end
+
+test "the graph moves to keep the sample looked at in sight" do
+  s = spiky(1500, [200, 1000])
+  width = s.plot.width
+  400.times do
+    type(s, "[")
+    frame(s, 120, 40)
+    assert s.mark >= 0 && s.mark < width
+  end
+  ago = seconds_ago(s)
+  type(s, "{")
+  assert seconds_ago(s) >= ago + 50 && seconds_ago(s) <= ago + 70
+  type(s, "}}")
+  assert seconds_ago(s) <= ago - 50 && seconds_ago(s) >= ago - 70
+  type(s, "b")
+  frame(s, 120, 40)
+  assert_eq 500, seconds_ago(s)
+  assert s.mark >= width // 2 - 1 && s.mark <= width // 2 + 1
+  # A minute on from less than a minute ago is now.
+  type(s, " [}")
+  assert !s.paused
+end
+
+test "z shows more time, and Z less" do
+  s = spiky(1000, [600])
+  dots = s.plot.width * 2
+  assert dots < 400
+  assert_eq dots, s.loads.size
+  assert s.loads.all? { |load| load < 10.0 }
+  type(s, "z")
+  assert s.notice.includes?("#{dots * 2 // 60} min")
+  type(s, "zz")
+  # All of it fits by now, eight samples a dot.
+  assert_eq 1000 // 8 + 1, s.loads.size
+  assert_eq 1, s.loads.select { |load| load > 80.0 }.size
+  type(s, "z")
+  assert_eq 1000 // 8 + 1, s.loads.size
+  # A click on the peak finds the one sample that made it.
+  type(s, " ")
+  frame(s, 120, 40)
+  column = s.loads.size - 1
+  while s.loads[column] < 80.0
+    column -= 1
+  end
+  click(s, s.plot.left + s.plot.width - 1 - (s.loads.size - 1 - column) // 2, s.plot.top)
+  assert_eq 400, seconds_ago(s)
+  type(s, "ZZZZ")
+  frame(s, 120, 40)
+  assert_eq dots, s.loads.size
+  assert s.mark > 0
+end
+
+test "a time of day is told by the clock on the wall" do
+  assert_eq ["00:00:00", "03:00:01", "19:00:00"], [clock_text(0_u64, 0), clock_text(SECOND, 10800), clock_text(0_u64, -18000)]
+  s = state
+  type(s, " ")
+  text = Ansi.strip(frame(s, 120, 40).join("\n"))
+  assert text.includes?("0 s ago ─ ")
 end
 
 test "a trail is the line's own load, sample by sample" do
@@ -542,6 +645,17 @@ test "what wtop runs in is not suspended" do
              row(16, "job.exe", 0.0, 1, 8, 4), row(20, "WindowsTerminal.exe", 0.0, 1, 0, 5)])
   carried = s.snapshot.processes.select { |row| s.carries?(row, 12_u64) }
   assert_eq [4_u64, 8_u64, 20_u64], carried.map { |row| row.pid }
+end
+
+test "the past begins with the first sample that has loads" do
+  s = state([row(10, "a.exe", 0.0, 1)])
+  s.begin_with(snapshot([row(10, "a.exe", 7.0, 1)], at: 1))
+  s.update(snapshot([row(10, "a.exe", 9.0, 1)], at: 2))
+  frame(s, 120, 40)
+  assert_eq 2, s.loads.size
+  type(s, "[[[")
+  assert s.paused
+  assert_eq 7.0, s.lines[0].row.cpu
 end
 
 test "a lists what started and ended" do

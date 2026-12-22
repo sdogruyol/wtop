@@ -177,11 +177,19 @@ pub def strokes(values : Array(Float64), width : Int32, height : Int32) : Array(
   rows
 end
 
-# The same, each row in the colour of the load it stands for.
-pub def graph(values : Array(Float64), width : Int32, height : Int32) : Array(String)
+# The same, each row in the colour of the load it stands for, and a line
+# through the cells at *mark* unless that is -1.
+pub def graph(values : Array(Float64), width : Int32, height : Int32, mark : Int32 = -1) : Array(String)
   rows = [] of String
   strokes(values, width, height).each_with_index do |line, row|
-    rows << paint(line, Palette.load((height - row).to_f64 * 100.0 / height.to_f64))
+    pen = Palette.load((height - row).to_f64 * 100.0 / height.to_f64)
+    if mark < 0
+      rows << paint(line, pen)
+    else
+      cells = line.chars
+      rows << paint(cells[0, mark].join, pen) + paint(cells[mark] == ' ' ? "│" : cells[mark].to_s, Palette.text, true) +
+              paint(cells[mark + 1, width - mark - 1].join, pen)
+    end
   end
   rows
 end

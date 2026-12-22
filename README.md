@@ -2,7 +2,7 @@
 
 # wtop
 
-**See what your Windows PC is doing, and what it was doing a minute ago.**
+**See what your Windows PC is doing, and what it was doing half an hour ago.**
 
 A fast, colourful resource monitor for the terminal, in the spirit of btop.<br>
 One small exe. No administrator rights, no driver, nothing to configure.
@@ -37,7 +37,7 @@ Delete `%LOCALAPPDATA%\Programs\wtop` and `%APPDATA%\wtop`, and take the first o
 
 ## Features
 
-- ⏪ **Go back in time.** The last 300 samples are kept, processes and all.
+- ⏪ **Go back in time.** The last hour is kept, processes and all. Click a peak to see what made it.
 - 🔒 **Find who is using a file.** Paste its path, and end what holds it.
 - 🌐 **See who is using the network.** Every process has its own traffic, on Windows 11 24H2 and later.
 - 🔌 **Find who has a port open.** Type `:3000` and there it is.
@@ -52,11 +52,11 @@ Delete `%LOCALAPPDATA%\Programs\wtop` and `%APPDATA%\wtop`, and take the first o
 
 ### What was that spike?
 
-The fans spin up, you open a monitor, and it is already over. In wtop press `b`: it goes back to the
-busiest moment and shows the processes as they were then. `[` and `]` step through time, and `Space`
-holds the picture still.
+The fans spin up, you open a monitor, and it is already over. In wtop click the peak in the graph, or
+press `b` for the busiest moment: it goes back there and shows the processes as they were then. An hour
+is kept. `z` fits more of it in the graph, and `[` and `]` step through it.
 
-<img src="docs/shots/busiest.png" width="820" alt="wtop 45 seconds in the past, at 97% CPU, with eight rustc.exe at the top of the table">
+<img src="docs/shots/busiest.png" width="820" alt="wtop 23 minutes in the past, at 98% CPU, with eight rustc.exe at the top of the table">
 
 ### Who is using port 3000?
 
@@ -97,7 +97,7 @@ Press `?` in wtop to see them all. These are enough to start:
 | `Enter` | its details |
 | `f` | filter by name, service, pid, `:port` or the path of a file |
 | `g` / `e` | group by program / show as a tree |
-| `b` | go back to the busiest moment |
+| `b`, or a click on the graph | go back to the busiest moment, or to any peak |
 | `w` | sort by who uses the network most |
 | `a` | what started and ended |
 | `x` | end the process, after asking |
@@ -112,7 +112,7 @@ Press `?` in wtop to see them all. These are enough to start:
 | `↑` `↓` `PgUp` `PgDn` `Home` `End`, `j` `k`, the wheel, a click | move in the table |
 | `←` `→`, or a click on a heading | sort by another column |
 | `c` `m` `i` `w` `u` `p` `n` `t` | sort by CPU, memory, I/O, network, GPU, pid, name, threads |
-| `d` | sort by how much memory grew since the oldest of the last 300 samples |
+| `d` | sort by how much memory grew in the last hour |
 | `r` | reverse the order |
 | **Look closer** | |
 | `Enter` | details: path, command line, services, user, parent, ports, connections, traffic, GPU memory, CPU graph |
@@ -120,10 +120,12 @@ Press `?` in wtop to see them all. These are enough to start:
 | `g` | one line for each program |
 | `e` | the processes as a tree |
 | **Travel in time** | |
-| `Space` | hold the picture still |
-| `[` `]` | go back and forward |
-| `a` | what started and ended, instead of the table; `a` or `Esc` goes back |
+| a click on the graph | what made that peak |
 | `b` | the busiest moment: of memory or the GPU when sorted by it, of the CPU otherwise |
+| `[` `]` | go back and forward by a sample; `{` `}` by a minute |
+| `z` `Z`, or the wheel over the graph | more or less time in the graphs |
+| `Space` | hold the picture still, or return to now |
+| `a` | what started and ended, instead of the table; `a` or `Esc` goes back |
 | **Act** | |
 | `x` or `Delete` | end the process, or all of the program, after asking; unsaved work is lost |
 | `s` | suspend the process, or all of the program, after asking; `s` again lets it go on |
@@ -154,6 +156,8 @@ Two readings depend on your hardware:
 <details>
 <summary><b>The fine print</b></summary>
 
+- Of the last 300 samples every one is kept, and of the rest of the hour the busiest of every ten
+  seconds. There, changes too small to matter are left out, such as less than 1 MB of memory.
 - I/O is everything a process reads and writes: disks, network and pipes.
 - Net is what a process receives and sends through its sockets, to other programs on the same machine
   too. Windows counts it from Windows 11 24H2 on; before that there is no such column. A `?` is a process
@@ -168,7 +172,7 @@ Two readings depend on your hardware:
 - A GPU that nothing uses is not asked for its sensors, so that a laptop can turn it off.
 - CPU temperature is that of the hottest core. CPU power is that of the whole package, as the processor
   meters it, and is left out where Windows has no such meter.
-- A process grows from the first of the last 300 samples it is in. A program grows by the processes it
+- A process grows from the first sample of the last hour it is in. A program grows by the processes it
   started since, too.
 - Who uses a file is asked again every five seconds. A folder is used by those that are in it, not by
   those that use a file in it.
@@ -207,7 +211,8 @@ iyi test
 | `wtop.iyi` | the options and the event loop |
 | `wtop/sampling.iyi` | percentages and rates from two readings |
 | `wtop/monitor.iyi` | sorting, grouping, history, cursor, keys |
-| `wtop/past.iyi` | the last 300 samples, kept as what changed |
+| `wtop/past.iyi` | the last hour, kept as what changed |
+| `wtop/track.iyi` | the few numbers of every sample the graphs are drawn from |
 | `wtop/view.iyi` | the frame |
 | `wtop/drawing.iyi` | braille graphs, meters, panels |
 | `wtop/display.iyi` | writes the cells that changed since the last frame |

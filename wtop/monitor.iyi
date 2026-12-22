@@ -4,11 +4,12 @@ module wtop/monitor
 import std/int
 import std/text
 import std/traits
-import wtop/past::{Event, Past}
+import wtop/past::{Event, Past, span_text}
 import wtop/sampling::{Snapshot, ProcessRow}
 import wtop/services::{Service}
 import wtop/sockets::{Socket}
 import wtop/themes::{THEMES}
+import wtop/track::{Point, Track}
 import wtop/winapi::{ProcessDetails}
 import itui/src/tui::{KeyEvent, KeyKind}
 
@@ -51,7 +52,7 @@ GROUP_NAMES = ["flat", "program", "tree"]
 
 # The keys that do something while the list of what started and ended is
 # shown; the others are about a table that is not there.
-EVENT_KEYS = ["q", "Q", "a", "?", "T", "b", "[", "]", ",", ".", "+", "=", "-", "1", "2", "3", "4", "5"]
+EVENT_KEYS = ["q", "Q", "a", "?", "T", "b", "z", "Z", "[", "]", ",", ".", "{", "}", ";", ":", "+", "=", "-", "1", "2", "3", "4", "5"]
 
 # What a terminal runs in. Suspended, the window that holds wtop would not
 # take the key that lets it go on, and it need not be an ancestor of wtop.
@@ -66,33 +67,28 @@ HOLDERS_LAST  =  50_000_000_u64
 
 NO_SERVICES = [] of Service
 
-# The samples whose processes are kept, which is how far back one can go,
-# and the longer run of samples the graphs are drawn from.
-PAST    =  300
-HISTORY = 1024
-
-# What the graphs show of one sample.
-pub struct Point
-  getter cpu : Float64
-  getter memory : Float64
-  getter gpu : Float64
-  getter down : Float64
-  getter up : Float64
-
-  def initialize(@cpu : Float64, @memory : Float64, @gpu : Float64, @down : Float64, @up : Float64)
-  end
-end
+MINUTE = 600_000_000_u64
 
 # A line of the table: a process, or a program with the sums of its
 # processes. *branch* is what the tree draws before the name, *growth* by how
 # many bytes its memory grew since the oldest sample.
 pub struct Line
   getter row : ProcessRow
-  getter members : Array(ProcessRow)
+  # Its processes, where there are several.
+  @several : Array(ProcessRow)?
   getter branch : String
   getter growth : Int64
 
-  def initialize(@row : ProcessRow, @members : Array(ProcessRow), @branch : String = "", @growth : Int64 = 0_i64)
+  def initialize(@row : ProcessRow, @several : Array(ProcessRow)? = nil, @branch : String = "", @growth : Int64 = 0_i64)
+  end
+
+  def members : Array(ProcessRow)
+    @several || [@row]
+  end
+
+  def count : Int32
+    several = @several
+    several.is_a?(Array(ProcessRow)) ? several.size : 1
   end
 end
 
@@ -116,6 +112,22 @@ pub struct Place
   getter headings : Array(Heading)
 
   def initialize(@left : Int32, @top : Int32, @page : Int32, @headings : Array(Heading))
+  end
+end
+
+# Where the processor's graph lies on the screen: its first row and column,
+# counted from 1, and its size.
+pub struct Plot
+  getter left : Int32
+  getter top : Int32
+  getter width : Int32
+  getter height : Int32
+
+  def initialize(@left : Int32, @top : Int32, @width : Int32, @height : Int32)
+  end
+
+  def over?(x : Int32, y : Int32) : Bool
+    x >= @left && x < @left + @width && y >= @top && y < @top + @height
   end
 end
 
@@ -155,9 +167,14 @@ pub class State
   # cursor is moved, and the cursor then keeps its row.
   @followed : ProcessRow?
   @past : Past
-  @points : Array(Point)
-  # How many samples before the last one is shown; nil follows the last.
-  @back : Int32?
+  @track : Track
+  # The number of the sample on the screen; nil follows the last.
+  @at : Int32?
+  # Where the graph is, how many samples a column of its dots stands for, and
+  # the number of the last one while it stands still.
+  getter plot : Plot
+  @zoom : Int32
+  @edge : Int32
   @described : ProcessRow?
   @details : ProcessDetails
   # Each process's sockets, and the sample they were asked for with.
@@ -173,8 +190,6 @@ pub class State
   @held_at : UInt64
   getter held_problem : String
   @hidden : Array(Part)
-  # The memory each process had in the oldest sample it is in.
-  @before : Hash(UInt64, UInt64)
 
   def initialize(snapshot : Snapshot, @cpu_name : String)
     @lines = [] of Line
@@ -200,9 +215,13 @@ pub class State
     @interval = 2
     @place = Place.new(1, 1, 1, [] of Heading)
     @followed = nil
-    @past = Past.new(snapshot, PAST)
-    @points = [] of Point
-    @back = nil
+    @past = Past.new(snapshot)
+    # The first sample has nothing to compare with, and so no loads.
+    @track = Track.new(1)
+    @at = nil
+    @plot = Plot.new(1, 1, 0, 0)
+    @zoom = 1
+    @edge = 0
     @described = nil
     @details = ProcessDetails.new("", "", "")
     @sockets = Hash(UInt64, Array(Socket)).new
@@ -214,7 +233,6 @@ pub class State
     @held_at = 0_u64
     @held_problem = ""
     @hidden = [] of Part
-    @before = Hash(UInt64, UInt64).new
     arrange
   end
 
@@ -228,56 +246,103 @@ pub class State
 
   # The sample on the screen.
   def snapshot : Snapshot
-    @past.sample(behind)
+    @past.sample(shown)
   end
 
   def paused : Bool
-    !@back.nil?
+    !@at.nil?
   end
 
-  # How long before the last sample the one on the screen was taken.
-  def seconds_ago : Int32
-    ((@past.last.time - @past.outline(behind).time) // 10_000_000_u64).to_i32
+  # When the last sample was taken, which the one on the screen need not be.
+  def now : UInt64
+    @past.last.time
   end
 
-  # The graphs' points up to the sample on the screen, *count* at most.
-  def points(count : Int32) : Array(Point)
-    last = @points.size - behind
-    last = 0 if last < 0
-    first = last - count
-    first = 0 if first < 0
-    @points[first, last - first]
+  private def shown : Int32
+    @at || @past.newest
+  end
+
+  # Told by the view.
+  def plot_at(plot : Plot) : Nil
+    @plot = plot
+    # The sample looked at is kept in sight: the graph moves when it would
+    # leave it.
+    centre if paused && !in_sight?
+    nil
+  end
+
+  private def in_sight? : Bool
+    ahead = @edge // @zoom - shown // @zoom
+    ahead >= 0 && ahead < @plot.width * 2
+  end
+
+  # The sample looked at in the middle of the graph, or as near to that as
+  # leaves no room at its ends.
+  private def centre : Nil
+    span = @plot.width * 2 * @zoom
+    @edge = shown + span // 2
+    @edge = @track.first + span - 1 if @edge < @track.first + span - 1
+    @edge = @past.newest if @edge > @past.newest
+    nil
+  end
+
+  # The load of the processor in each column of the graph's dots.
+  def loads : Array(Float64)
+    @track.peaks(paused ? @edge : @past.newest, @zoom, @plot.width * 2) { |point| point.cpu }
+  end
+
+  # Which of the graph's cells has the sample looked at, counted from 0, or -1
+  # if that is the last.
+  def mark : Int32
+    paused ? (@plot.width * 2 - 1 - (@edge // @zoom - shown // @zoom)) // 2 : -1
+  end
+
+  # What the smaller graphs show, up to the sample on the screen.
+  def peaks(count : Int32, & : Point -> Float32) : Array(Float64)
+    @track.peaks(shown, @zoom, count) { |point| yield point }
   end
 
   # A line's share of the processor in the *count* samples up to the one on
   # the screen, oldest first.
   def trail(line : Line, count : Int32) : Array(Float64)
-    @past.loads(line.row, @grouping == Grouping::Program, behind, count)
+    return @past.program_loads(line.row.name, shown, count) if @grouping == Grouping::Program
+    @past.loads(line.members, shown, count)
   end
 
   private def of_line?(line : Line, row : ProcessRow) : Bool
     @grouping == Grouping::Program ? row.name == line.row.name : row.same?(line.row)
   end
 
-  def update(snapshot : Snapshot) : Nil
-    @past.add(snapshot)
-    memory = snapshot.memory
-    @points << Point.new(
-      cpu: snapshot.cpu,
-      memory: memory.total == 0_u64 ? 0.0 : memory.used.to_f64 * 100.0 / memory.total.to_f64,
-      gpu: gpu_load(snapshot),
-      down: snapshot.network.down,
-      up: snapshot.network.up
-    )
-    @points.shift if @points.size > HISTORY
-    # The sample looked at stays, until it is the oldest there is.
-    back = @back
-    @back = back + 1 < @past.size ? back + 1 : @past.size - 1 if back.is_a?(Int32)
+  # The past begins with this sample instead: the first had nothing to compare
+  # with, and so no loads.
+  def begin_with(snapshot : Snapshot) : Nil
+    @past = Past.new(snapshot)
+    @track = Track.new(0)
+    @track.add(Point.new(snapshot), 0)
+    @at = nil
+    @edge = 0
     arrange
   end
 
-  private def behind : Int32
-    @back || 0
+  def update(snapshot : Snapshot) : Nil
+    @past.add(snapshot)
+    @track.add(Point.new(snapshot), @past.oldest)
+    at = @at
+    if at.nil?
+      arrange
+    elsif at < @past.oldest
+      # The sample looked at stays, until it is older than what is kept.
+      look(@past.oldest)
+    end
+    nil
+  end
+
+  # Puts sample *number* on the screen, or the last from now on.
+  private def look(number : Int32?) : Nil
+    @edge = @past.newest if @at.nil?
+    @at = number
+    @past.hold(number.is_a?(Int32) ? number : -1)
+    arrange
   end
 
   # Told by the view.
@@ -289,7 +354,7 @@ pub class State
   # What started and ended up to the sample on the screen, the last first.
   # The view tells how many lines it has for them.
   def events(page : Int32) : Array(Event)
-    list = @past.events(behind)
+    list = @past.events(shown)
     @event_page = page
     last = list.size - page
     @event_offset = last if @event_offset > last
@@ -556,12 +621,7 @@ pub class State
       return true
     end
     if key.is_mouse?
-      if @reviewing
-        review(-3) if key.is_wheel_up?
-        review(3) if key.is_wheel_down?
-      elsif !@helping
-        point(key)
-      end
+      point(key) unless @helping
       return true
     end
     @notice = ""
@@ -636,8 +696,12 @@ pub class State
     when "b"      then busiest
     when "<"      then shift(false)
     when ">"      then shift(true)
-    when "[", "," then travel(1)
-    when "]", "." then travel(-1)
+    when "[", "," then travel(-1)
+    when "]", "." then travel(1)
+    when "{", ";" then stride(false)
+    when "}", ":" then stride(true)
+    when "z"      then zoom(true)
+    when "Z"      then zoom(false)
     when "+", "=" then @interval += 1 if @interval < INTERVALS.size - 1
     when "-"      then @interval -= 1 if @interval > 0
     end
@@ -656,10 +720,8 @@ pub class State
     when KeyKind::Home     then top
     when KeyKind::Delete   then ask
     when KeyKind::Enter    then @detailing = !@detailing
-    when KeyKind::Space
-      @back = paused ? nil : 0
-      arrange
-    when KeyKind::Escape then leave
+    when KeyKind::Space    then look(paused ? nil : @past.newest)
+    when KeyKind::Escape   then leave
     end
     nil
   end
@@ -671,21 +733,52 @@ pub class State
     elsif !@filter.empty?
       search("")
     elsif paused
-      @back = nil
-      arrange
+      look(nil)
     end
     nil
   end
 
-  # *steps* samples further back, or forward; past the last is the present.
+  # *steps* of the kept samples on, or back; past the last is the present.
   private def travel(steps : Int32) : Nil
-    target = behind + steps
-    if target < 0
-      @back = nil
+    index = @past.index(shown) + steps
+    look(index >= @past.size ? nil : @past.number(index < 0 ? 0 : index))
+  end
+
+  # A minute on, or back, and one sample at least.
+  private def stride(on : Bool) : Nil
+    time = @past.outline(shown).time
+    number = @past.number_at(on ? time + MINUTE : time - MINUTE)
+    if number == shown
+      travel(on ? 1 : -1)
     else
-      @back = target < @past.size ? target : @past.size - 1
+      look(on && time + MINUTE > now ? nil : number)
     end
-    arrange
+  end
+
+  # Twice as much time in the graphs, while there is any to add, or half as
+  # much.
+  private def zoom(more : Bool) : Nil
+    if more
+      @zoom *= 2 if (@past.newest - @track.first) // @zoom >= @plot.width * 2
+    elsif @zoom > 1
+      @zoom //= 2
+    end
+    centre if paused
+    last = paused ? @edge : @past.newest
+    first = last - @plot.width * 2 * @zoom
+    first = @past.oldest if first < @past.oldest
+    @notice = "The graph shows #{span_text(@past.outline(first).time, @past.outline(last).time)}"
+  end
+
+  # To the busiest moment a cell of the graph stands for.
+  private def seek(x : Int32) : Nil
+    last = paused ? @edge : @past.newest
+    group = last // @zoom - (@plot.left + @plot.width - 1 - x) * 2
+    to = (group + 1) * @zoom
+    to = last + 1 if to > last + 1
+    return if to <= @track.first
+    look(@past.busiest((group - 1) * @zoom, to))
+    top
   end
 
   # To the kept sample with the highest load: of the GPU or memory when the
@@ -694,21 +787,20 @@ pub class State
     what = "CPU"
     what = "memory" if @sort == SortKey::Memory || @sort == SortKey::Growth
     what = "GPU" if @sort == SortKey::Gpu
-    top = 0
+    found = 0
     most = -1.0
-    @past.size.times do |back|
-      load = load_of(@past.outline(back))
+    @past.size.times do |index|
+      number = @past.number(index)
+      load = load_of(@past.outline(number))
       # Of equals the last.
-      if load > most
+      if load >= most
         most = load
-        top = back
+        found = number
       end
     end
-    @back = top
-    @notice = "The #{what} was busiest here, at #{most.round.to_i}%, in the last #{(@past.last.time - @past.outline(@past.size - 1).time) // 10_000_000_u64} s"
-    @cursor = 0
-    @followed = nil
-    arrange
+    look(found)
+    top
+    @notice = "The #{what} was busiest here, at #{most.round.to_i}%, in the last #{span_text(@past.outline(@past.oldest).time, now)}"
   end
 
   # That of the busiest one.
@@ -761,7 +853,13 @@ pub class State
   end
 
   private def point(key : KeyEvent) : Nil
-    if key.is_wheel_up?
+    if @plot.over?(key.mouse.x, key.mouse.y)
+      zoom(key.is_wheel_down?) if key.is_wheel_down? || key.is_wheel_up?
+      seek(key.mouse.x) if key.is_click?
+    elsif @reviewing
+      review(-3) if key.is_wheel_up?
+      review(3) if key.is_wheel_down?
+    elsif key.is_wheel_up?
       go(@cursor - 3)
     elsif key.is_wheel_down?
       go(@cursor + 3)
@@ -847,8 +945,7 @@ pub class State
 
   private def arrange : Nil
     rows = filtered(snapshot.processes)
-    @before = @past.first_memories(behind)
-    lines = [] of Line
+    lines = Array(Line).new(rows.size)
     if @grouping == Grouping::Program
       lines = programs(rows)
     elsif @grouping == Grouping::Tree && @filter.empty?
@@ -875,7 +972,7 @@ pub class State
   end
 
   private def line_of(row : ProcessRow) : Line
-    Line.new(row, [row], "", grown(row.memory, @before[row.pid]? || row.memory))
+    Line.new(row, nil, "", grown(row.memory, @past.first_memory(row)))
   end
 
   private def grown(now : UInt64, before : UInt64) : Int64
@@ -900,7 +997,7 @@ pub class State
       mine.sort_in_place { |a, b| b.memory > a.memory ? 1 : (b.memory < a.memory ? -1 : 0) } if mine.size > 1
       row = mine.size == 1 ? mine[0] : sum(mine)
       # What a program started since then has is growth too.
-      Line.new(row, mine, "", grown(row.memory, before[name]? || 0_u64))
+      Line.new(row, mine.size == 1 ? nil : mine, "", grown(row.memory, before[name]? || 0_u64))
     end
     order(lines)
     lines
@@ -982,7 +1079,7 @@ pub class State
     order(mine)
     mine.each_with_index do |line, i|
       last = i == mine.size - 1
-      lines << Line.new(line.row, line.members, trunk + (last ? "└ " : "├ "), line.growth)
+      lines << Line.new(line.row, nil, trunk + (last ? "└ " : "├ "), line.growth)
       grow(lines, children, line.row.pid, trunk + (last ? "  " : "│ "))
     end
     nil
@@ -991,11 +1088,12 @@ pub class State
   private def order(lines : Array(Line)) : Nil
     sign = @ascending ? 1 : -1
     if @sort == SortKey::Name
-      lines.sort_in_place do |a, b|
-        left = a.row.name.downcase
-        right = b.row.name.downcase
-        left == right ? by_pid(a, b) : (left < right ? -sign : sign)
-      end
+      names = lines.map { |line| line.row.name.downcase }
+      places = Array(Int32).new(lines.size)
+      lines.size.times { |i| places << i }
+      places.sort_in_place { |a, b| names[a] == names[b] ? by_pid(lines[a], lines[b]) : (names[a] < names[b] ? -sign : sign) }
+      sorted = places.map { |i| lines[i] }
+      sorted.each_with_index { |line, i| lines[i] = line }
     else
       lines.sort_in_place do |a, b|
         left = measure(a)
