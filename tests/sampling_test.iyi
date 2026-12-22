@@ -1,10 +1,13 @@
 module tests/sampling_test
 
-import wintop/sampling::{Sampler, busy, process_rows}
+import wintop/devices::{AdapterTotals, DiskTotals}
+import wintop/sampling::{Sampler, busy, disk_rows, network_row, process_rows}
 import wintop/winapi::{CoreTimes, RawProcess}
 
-def raw(pid : UInt64, started : UInt64, cpu : UInt64) : RawProcess
-  RawProcess.new(pid, "p#{pid}", 1, started, cpu, 0_u64)
+NO_GPU = Hash(UInt64, Float64).new
+
+def raw(pid : UInt64, started : UInt64, cpu : UInt64, moved : UInt64 = 0_u64) : RawProcess
+  RawProcess.new(pid, "p#{pid}", 1, started, cpu, 0_u64, moved: moved)
 end
 
 test "a core's load is the time it was not idle" do
@@ -19,13 +22,41 @@ end
 
 test "a process's load is its share of the whole machine" do
   before = {1_u64 => raw(1_u64, 7_u64, 100_u64)}
-  rows = process_rows(before, [raw(1_u64, 7_u64, 300_u64)], 800.0)
+  rows = process_rows(before, [raw(1_u64, 7_u64, 300_u64)], 800.0, 2.0, NO_GPU)
   assert_eq 25.0, rows[0].cpu
+end
+
+test "a process's I/O is a rate, and its GPU load is its own" do
+  before = {1_u64 => raw(1_u64, 7_u64, 0_u64, 1000_u64)}
+  rows = process_rows(before, [raw(1_u64, 7_u64, 0_u64, 5000_u64), raw(2_u64, 7_u64, 0_u64, 9_u64)], 800.0, 2.0, {2_u64 => 30.0})
+  assert_eq 2000.0, rows[0].io
+  assert_eq 0.0, rows[0].gpu
+  assert_eq 0.0, rows[1].io
+  assert_eq 30.0, rows[1].gpu
+end
+
+test "a disk is busy while it is not idle, and a new one has done nothing" do
+  before = [DiskTotals.new("C", 10_u64, 5_u64, 100_u64, 0_u64, 50_u64, 1000_u64)]
+  after = [
+    DiskTotals.new("C", 10_u64, 4_u64, 300_u64, 50_u64, 75_u64, 1100_u64),
+    DiskTotals.new("D", 10_u64, 5_u64, 999_u64, 999_u64, 0_u64, 1100_u64),
+  ]
+  rows = disk_rows(before, after, 2.0)
+  assert_eq [100.0, 25.0, 75.0], [rows[0].read, rows[0].written, rows[0].busy]
+  assert_eq [0.0, 0.0, 0.0], [rows[1].read, rows[1].written, rows[1].busy]
+end
+
+test "the network is the sum of its adapters, named after the busiest" do
+  before = [AdapterTotals.new(1_u64, "Ethernet", 0_u64, 0_u64), AdapterTotals.new(2_u64, "WiFi", 0_u64, 100_u64)]
+  after = [AdapterTotals.new(1_u64, "Ethernet", 10_u64, 0_u64), AdapterTotals.new(2_u64, "WiFi", 40_u64, 120_u64)]
+  row = network_row(before, after, 2.0)
+  assert_eq [25.0, 10.0], [row.down, row.up]
+  assert_eq "WiFi", row.name
 end
 
 test "a new process, or a pid used again, starts from zero" do
   before = {1_u64 => raw(1_u64, 7_u64, 100_u64)}
-  rows = process_rows(before, [raw(1_u64, 8_u64, 300_u64), raw(2_u64, 9_u64, 300_u64)], 800.0)
+  rows = process_rows(before, [raw(1_u64, 8_u64, 300_u64), raw(2_u64, 9_u64, 300_u64)], 800.0, 2.0, NO_GPU)
   assert_eq 0.0, rows[0].cpu
   assert_eq 0.0, rows[1].cpu
 end
@@ -33,11 +64,15 @@ end
 test "this machine answers with sensible numbers" do
   sampler = Sampler.new
   sampler.sample.or_panic
-  sleep 100
+  sampler.sample.or_panic
+  sleep 200
   now = sampler.sample.or_panic
   assert now.cores.size > 0
   assert now.cpu >= 0.0 && now.cpu <= 100.0
   assert now.memory.used > 0_u64 && now.memory.used <= now.memory.total
   assert now.processes.any? { |row| row.name == "System" && row.pid == 4_u64 }
   assert now.processes.all? { |row| row.cpu >= 0.0 && row.cpu <= 100.0 }
+  assert now.disks.any? { |disk| disk.letter == "C" && disk.free < disk.total }
+  assert now.disks.all? { |disk| disk.busy >= 0.0 && disk.busy <= 100.0 }
+  assert now.mhz > 0
 end

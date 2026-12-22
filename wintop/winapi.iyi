@@ -1,10 +1,10 @@
 # What Windows says about the machine, read and copied out of its buffers.
-# Everything unchecked in wintop is in this file.
 
 @[Unsafe("reads the system's counters through ntdll, kernel32 and advapi32")]
 module wintop/winapi
 
 import std/int
+import wintop/wide::{narrow, wide}
 
 @[Link("ntdll")]
 lib ::LibWintopNt
@@ -40,6 +40,7 @@ lib ::LibWintopKernel
   fun CloseHandle(handle : Void*) : Int32
   fun GetCurrentProcessId : Int32
   fun GetLastError : Int32
+  fun GetSystemTimeAsFileTime(time : Int64*) : Void
 end
 
 @[Link("advapi32")]
@@ -60,17 +61,23 @@ end
 
 # A process as the system lists it. *cpu_time* is kernel and user time since
 # it started, in 100 ns units; *memory* is its private working set in bytes,
-# the number Task Manager shows.
+# the number Task Manager shows; *moved* is every byte it read or wrote, to
+# disks, pipes and the network alike.
 pub struct RawProcess
   getter pid : UInt64
+  getter parent : UInt64
   getter name : String
   getter threads : Int32
+  getter handles : Int32
+  getter priority : Int32
   getter started : UInt64
   getter cpu_time : UInt64
   getter memory : UInt64
+  getter moved : UInt64
 
-  def initialize(@pid : UInt64, @name : String, @threads : Int32, @started : UInt64,
-                 @cpu_time : UInt64, @memory : UInt64)
+  def initialize(@pid : UInt64, @name : String, @threads : Int32, @started : UInt64, @cpu_time : UInt64,
+                 @memory : UInt64, @parent : UInt64 = 0_u64, @handles : Int32 = 0, @priority : Int32 = 0,
+                 @moved : UInt64 = 0_u64)
   end
 end
 
@@ -110,7 +117,7 @@ PROCESSOR_PERFORMANCE  =                  8_u32
 STATUS_LENGTH_MISMATCH =            -1073741820
 CORE_RECORD            =                     48
 HKEY_LOCAL_MACHINE     = 0xFFFFFFFF80000002_u64
-RRF_RT_REG_SZ          =                  2_u32
+ANY_TYPE               =             0xFFFF_u32
 
 # Why a process was not ended.
 pub struct EndError
@@ -172,35 +179,53 @@ end
 pub class Native
   @buffer : Pointer(UInt8)
   @capacity : Int32
+  # The names read last time, by pid, so a process keeps one string for as
+  # long as it runs.
+  @names : Hash(UInt64, {UInt64, String})
 
   def initialize
     @capacity = 1 << 20
     @buffer = Pointer(UInt8).malloc(@capacity.to_u64)
+    @names = Hash(UInt64, {UInt64, String}).new
   end
 
   # Every process but the idle one, which is the absence of work.
   def processes : Array(RawProcess) | NativeError
     length = query(PROCESS_INFORMATION)!
     list = Array(RawProcess).new(512)
+    names = Hash(UInt64, {UInt64, String}).new
     offset = 0
-    while offset + 184 <= length
+    while offset + 256 <= length
       record = @buffer + offset
       pid = word(record, 80)
       if pid != 0_u64
-        name = utf16(Pointer(UInt16).new(word(record, 64)), (half(record, 56) // 2_u32).to_i32)
+        started = word(record, 32)
+        known = @names[pid]?
+        name = if known.is_a?({UInt64, String}) && known[0] == started
+                 known[1]
+               else
+                 text = narrow(Pointer(UInt16).new(word(record, 64)), (half(record, 56) // 2_u32).to_i32)
+                 text.empty? ? "pid #{pid}" : text
+               end
+        names[pid] = {started, name}
         list << RawProcess.new(
           pid: pid,
-          name: name.empty? ? "pid #{pid}" : name,
+          parent: word(record, 88),
+          name: name,
           threads: half(record, 4, 32).to_i32,
-          started: word(record, 32),
+          handles: half(record, 96, 32).to_i32,
+          priority: half(record, 72, 32).to_i32,
+          started: started,
           cpu_time: word(record, 40) + word(record, 48),
-          memory: word(record, 8)
+          memory: word(record, 8),
+          moved: word(record, 232) + word(record, 240)
         )
       end
       step = half(record, 0, 32).to_i32
       break if step == 0
       offset += step
     end
+    @names = names
     list
   end
 
@@ -235,18 +260,34 @@ pub class Native
     LibWintopKernel.GetTickCount64 // 1000_u64
   end
 
+  # Now, in 100 ns units since 1601, as processes' start times are.
+  def now : UInt64
+    time = 0_i64
+    LibWintopKernel.GetSystemTimeAsFileTime(pointerof(time))
+    time.to_u64
+  end
+
   # The processor's name as its maker writes it, or "CPU".
   def cpu_name : String
-    subkey = wide("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0")
-    value = wide("ProcessorNameString")
     size = 512_u32
     data = Pointer(UInt16).malloc(256_u64)
-    status = LibWintopRegistry.RegGetValueW(Pointer(Void).new(HKEY_LOCAL_MACHINE), subkey, value,
-      RRF_RT_REG_SZ, Pointer(UInt32).new(0_u64), data.as(Void*), pointerof(size))
-    return "CPU" if status != 0
+    return "CPU" if processor("ProcessorNameString", data.as(Void*), pointerof(size)) != 0
     # The size counts the closing zero.
     count = (size // 2_u32).to_i32 - 1
-    count > 0 ? utf16(data, count) : "CPU"
+    count > 0 ? narrow(data, count) : "CPU"
+  end
+
+  # The processor's rated speed, or 0.
+  def cpu_mhz : Int32
+    mhz = 0_u32
+    size = 4_u32
+    processor("~MHz", pointerof(mhz).as(Void*), pointerof(size)) == 0 ? mhz.to_i32 : 0
+  end
+
+  private def processor(value : String, data : Pointer(Void), size : Pointer(UInt32)) : Int32
+    LibWintopRegistry.RegGetValueW(Pointer(Void).new(HKEY_LOCAL_MACHINE),
+      wide("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0"), wide(value),
+      ANY_TYPE, Pointer(UInt32).new(0_u64), data, size)
   end
 
   # Fills the buffer, growing it until the answer fits, and answers how many
@@ -276,47 +317,5 @@ pub class Native
     else
       (record + at).as(Pointer(UInt16)).value.to_u32
     end
-  end
-
-  private def wide(text : String) : Pointer(UInt16)
-    units = Pointer(UInt16).malloc((text.bytesize + 1).to_u64)
-    text.bytesize.times { |i| units[i] = text.byte_at(i).to_u16 }
-    units[text.bytesize] = 0_u16
-    units
-  end
-
-  # UTF-16 as UTF-8; half a surrogate pair is U+FFFD.
-  private def utf16(units : Pointer(UInt16), count : Int32) : String
-    bytes = Array(UInt8).new(count)
-    i = 0
-    while i < count
-      code = units[i].to_i32
-      i += 1
-      if code >= 0xD800 && code <= 0xDFFF
-        low = i < count ? units[i].to_i32 : 0
-        if code <= 0xDBFF && low >= 0xDC00 && low <= 0xDFFF
-          code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
-          i += 1
-        else
-          code = 0xFFFD
-        end
-      end
-      put_utf8(bytes, code)
-    end
-    String.new(bytes)
-  end
-
-  private def put_utf8(bytes : Array(UInt8), code : Int32) : Nil
-    if code < 0x80
-      bytes << code.to_u8
-    elsif code < 0x800
-      bytes << (0xC0 | (code >> 6)).to_u8 << (0x80 | (code & 0x3F)).to_u8
-    elsif code < 0x10000
-      bytes << (0xE0 | (code >> 12)).to_u8 << (0x80 | ((code >> 6) & 0x3F)).to_u8 << (0x80 | (code & 0x3F)).to_u8
-    else
-      bytes << (0xF0 | (code >> 18)).to_u8 << (0x80 | ((code >> 12) & 0x3F)).to_u8
-      bytes << (0x80 | ((code >> 6) & 0x3F)).to_u8 << (0x80 | (code & 0x3F)).to_u8
-    end
-    nil
   end
 end

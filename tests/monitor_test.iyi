@@ -2,7 +2,7 @@ module tests/monitor_test
 
 import itui/src/tui::{Ansi, KeyEvent}
 import wintop/monitor::{State, SortKey}
-import wintop/sampling::{Snapshot, ProcessRow}
+import wintop/sampling::{DiskRow, NetworkRow, Snapshot, ProcessRow}
 import wintop/view::{frame, size_text, uptime_text}
 import wintop/winapi::{MemoryInfo}
 
@@ -15,7 +15,11 @@ end
 def snapshot(rows : Array(ProcessRow), cores : Int32 = 4) : Snapshot
   loads = [] of Float64
   cores.times { loads << 50.0 }
-  Snapshot.new(50.0, loads, MemoryInfo.new(GIB * 16_u64, GIB * 4_u64, GIB, GIB * 8_u64, GIB * 32_u64), rows, 90061_u64)
+  Snapshot.new(
+    time: 0_u64, uptime: 90061_u64, cpu: 50.0, mhz: 3500, cores: loads,
+    memory: MemoryInfo.new(GIB * 16_u64, GIB * 4_u64, GIB, GIB * 8_u64, GIB * 32_u64), processes: rows,
+    disks: [] of DiskRow, network: NetworkRow.new("", 0.0, 0.0), gpu: nil
+  )
 end
 
 def sample_rows : Array(ProcessRow)
