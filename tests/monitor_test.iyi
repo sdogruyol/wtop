@@ -386,6 +386,27 @@ test "sizes, rates and uptime read as people write them" do
   assert_eq "1d 01:01:01", uptime_text(90061_u64)
   assert_eq "00:00:59", uptime_text(59_u64)
 end
+
+MIB = 1 << 20
+
+test "d puts first what grew most since the oldest sample" do
+  s = state([row(10, "leaky.exe", 0.0, 5 * MIB), row(20, "big.exe", 0.0, 900 * MIB), row(30, "tidy.exe", 0.0, 50 * MIB)])
+  s.update(snapshot([row(10, "leaky.exe", 0.0, 45 * MIB), row(20, "big.exe", 0.0, 901 * MIB), row(30, "tidy.exe", 0.0, 20 * MIB), row(40, "new.exe", 0.0, 70 * MIB, started: 1)], at: 1))
+  type(s, "d")
+  assert_eq [10_u64, 20_u64, 40_u64, 30_u64], pids(s)
+  assert_eq [40, 1, 0, -30], s.lines.map { |line| (line.growth // MIB.to_i64).to_i32 }
+  text = Ansi.strip(frame(s, 120, 40).join("\n"))
+  assert text.includes?("Growth▼") && text.includes?("+40 MiB") && text.includes?("-30 MiB")
+end
+
+test "a program grows by the processes it starts, and shrinks by those that end" do
+  s = state([row(10, "a.exe", 0.0, 5 * MIB), row(20, "a.exe", 0.0, 10 * MIB), row(30, "b.exe", 0.0, 50 * MIB)])
+  s.update(snapshot([row(10, "a.exe", 0.0, 5 * MIB), row(40, "a.exe", 0.0, 40 * MIB, started: 1), row(30, "b.exe", 0.0, 50 * MIB), row(50, "c.exe", 0.0, 3 * MIB, started: 1)], at: 1))
+  type(s, "gd")
+  assert_eq ["a.exe", "c.exe", "b.exe"], s.lines.map { |line| line.row.name }
+  assert_eq [30, 3, 0], s.lines.map { |line| (line.growth // MIB.to_i64).to_i32 }
+end
+
 test "a service is found by its name and its title, and shown beside its process" do
   s = state([row(10, "svchost.exe", 0.0, 1), row(20, "svchost.exe", 0.0, 1), row(30, "other.exe", 0.0, 1)])
   assert s.unserved?

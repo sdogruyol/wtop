@@ -18,9 +18,10 @@ pub enum SortKey : Int32
   Name    = 1
   Threads = 2
   Memory  = 3
-  Io      = 4
-  Gpu     = 5
-  Cpu     = 6
+  Growth  = 4
+  Io      = 5
+  Gpu     = 6
+  Cpu     = 7
 end
 
 # Every process on its own, one line for a program and all its processes, or
@@ -31,8 +32,8 @@ pub enum Grouping : Int32
   Tree    = 2
 end
 
-SORT_KEYS   = [SortKey::Pid, SortKey::Name, SortKey::Threads, SortKey::Memory, SortKey::Io, SortKey::Gpu, SortKey::Cpu]
-SORT_NAMES  = ["pid", "name", "threads", "memory", "io", "gpu", "cpu"]
+SORT_KEYS   = [SortKey::Pid, SortKey::Name, SortKey::Threads, SortKey::Memory, SortKey::Growth, SortKey::Io, SortKey::Gpu, SortKey::Cpu]
+SORT_NAMES  = ["pid", "name", "threads", "memory", "growth", "io", "gpu", "cpu"]
 GROUPINGS   = [Grouping::Flat, Grouping::Program, Grouping::Tree]
 GROUP_NAMES = ["flat", "program", "tree"]
 
@@ -61,13 +62,15 @@ pub struct Point
 end
 
 # A line of the table: a process, or a program with the sums of its
-# processes. *branch* is what the tree draws before the name.
+# processes. *branch* is what the tree draws before the name, *growth* by how
+# many bytes its memory grew since the oldest sample.
 pub struct Line
   getter row : ProcessRow
   getter members : Array(ProcessRow)
   getter branch : String
+  getter growth : Int64
 
-  def initialize(@row : ProcessRow, @members : Array(ProcessRow), @branch : String = "")
+  def initialize(@row : ProcessRow, @members : Array(ProcessRow), @branch : String = "", @growth : Int64 = 0_i64)
   end
 end
 
@@ -133,6 +136,8 @@ pub class State
   # The services of each process, and when they were asked for.
   @services : Hash(UInt64, Array(Service))
   @services_at : UInt64?
+  # The memory each process had in the oldest sample it is in.
+  @before : Hash(UInt64, UInt64)
 
   def initialize(snapshot : Snapshot, @cpu_name : String)
     @lines = [] of Line
@@ -162,6 +167,7 @@ pub class State
     @sockets_at = nil
     @services = Hash(UInt64, Array(Service)).new
     @services_at = nil
+    @before = Hash(UInt64, UInt64).new
     arrange
   end
 
@@ -445,6 +451,7 @@ pub class State
     when "l"      then sort_by(1)
     when "c"      then sort_on(SortKey::Cpu)
     when "m"      then sort_on(SortKey::Memory)
+    when "d"      then sort_on(SortKey::Growth)
     when "p"      then sort_on(SortKey::Pid)
     when "n"      then sort_on(SortKey::Name)
     when "t"      then sort_on(SortKey::Threads)
@@ -516,7 +523,7 @@ pub class State
   # table is sorted by that, of the processor otherwise.
   private def busiest : Nil
     what = "CPU"
-    what = "memory" if @sort == SortKey::Memory
+    what = "memory" if @sort == SortKey::Memory || @sort == SortKey::Growth
     what = "GPU" if @sort == SortKey::Gpu
     top = 0
     most = -1.0
@@ -543,7 +550,7 @@ pub class State
   end
 
   private def load_of(sample : Snapshot) : Float64
-    if @sort == SortKey::Memory
+    if @sort == SortKey::Memory || @sort == SortKey::Growth
       memory = sample.memory
       return memory.total == 0_u64 ? 0.0 : memory.used.to_f64 * 100.0 / memory.total.to_f64
     elsif @sort == SortKey::Gpu
@@ -656,13 +663,14 @@ pub class State
 
   private def arrange : Nil
     rows = filtered(snapshot.processes)
+    @before = @past.first_memories(behind)
     lines = [] of Line
     if @grouping == Grouping::Program
       lines = programs(rows)
     elsif @grouping == Grouping::Tree && @filter.empty?
       lines = tree(rows)
     else
-      rows.each { |row| lines << Line.new(row, [row]) }
+      rows.each { |row| lines << line_of(row) }
       order(lines)
     end
     @lines = lines
@@ -679,6 +687,14 @@ pub class State
     end
   end
 
+  private def line_of(row : ProcessRow) : Line
+    Line.new(row, [row], "", grown(row.memory, @before[row.pid]? || row.memory))
+  end
+
+  private def grown(now : UInt64, before : UInt64) : Int64
+    now.to_i64 - before.to_i64
+  end
+
   private def programs(rows : Array(ProcessRow)) : Array(Line)
     members = Hash(String, Array(ProcessRow)).new
     names = [] of String
@@ -691,10 +707,13 @@ pub class State
         names << row.name
       end
     end
+    before = @past.first_programs
     lines = names.map do |name|
       mine = members[name]
       mine.sort_in_place { |a, b| b.memory > a.memory ? 1 : (b.memory < a.memory ? -1 : 0) } if mine.size > 1
-      mine.size == 1 ? Line.new(mine[0], mine) : Line.new(sum(mine), mine)
+      row = mine.size == 1 ? mine[0] : sum(mine)
+      # What a program started since then has is growth too.
+      Line.new(row, mine, "", grown(row.memory, before[name]? || 0_u64))
     end
     order(lines)
     lines
@@ -735,7 +754,7 @@ pub class State
     children = Hash(UInt64, Array(Line)).new
     roots = [] of Line
     rows.each do |row|
-      line = Line.new(row, [row])
+      line = line_of(row)
       parent = known[row.parent]?
       if parent.is_a?(ProcessRow) && older?(parent, row)
         mine = children[row.parent]?
@@ -767,7 +786,7 @@ pub class State
     order(mine)
     mine.each_with_index do |line, i|
       last = i == mine.size - 1
-      lines << Line.new(line.row, line.members, trunk + (last ? "└ " : "├ "))
+      lines << Line.new(line.row, line.members, trunk + (last ? "└ " : "├ "), line.growth)
       grow(lines, children, line.row.pid, trunk + (last ? "  " : "│ "))
     end
     nil
@@ -783,8 +802,8 @@ pub class State
       end
     else
       lines.sort_in_place do |a, b|
-        left = measure(a.row)
-        right = measure(b.row)
+        left = measure(a)
+        right = measure(b)
         # Equal lines keep one order between samples.
         left == right ? by_pid(a, b) : (left < right ? -sign : sign)
       end
@@ -796,11 +815,13 @@ pub class State
     a.row.pid < b.row.pid ? -1 : (a.row.pid > b.row.pid ? 1 : 0)
   end
 
-  private def measure(row : ProcessRow) : Float64
+  private def measure(line : Line) : Float64
+    row = line.row
     case @sort
     in SortKey::Pid     then row.pid.to_f64
     in SortKey::Threads then row.threads.to_f64
     in SortKey::Memory  then row.memory.to_f64
+    in SortKey::Growth  then line.growth.to_f64
     in SortKey::Io      then row.io
     in SortKey::Gpu     then row.gpu
     in SortKey::Cpu     then row.cpu

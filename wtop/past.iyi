@@ -93,6 +93,11 @@ class Log
     )
   end
 
+  # Its memory in the oldest sample it has.
+  def first_memory : UInt64
+    @entries[0].memory.to_u64 << 10
+  end
+
   # Adds the load in each sample from *from* on to *sums*, one for each.
   def add_loads(sums : Array(Float64), from : Int32) : Nil
     index = @entries.size - 1
@@ -195,6 +200,23 @@ pub class Past
   # The same without its processes, which costs nothing.
   def outline(back : Int32) : Snapshot
     @samples[@samples.size - 1 - back]
+  end
+
+  # The memory each process in the sample *back* before the last had in the
+  # oldest one it was in, by pid.
+  def first_memories(back : Int32) : Hash(UInt64, UInt64)
+    at = @count - 1 - back
+    list = Hash(UInt64, UInt64).new
+    @logs.each { |log| list[log.pid] = log.first_memory if log.there?(at) }
+    list
+  end
+
+  # The memory of each program in the oldest sample.
+  def first_programs : Hash(String, UInt64)
+    oldest = @count - @samples.size
+    list = Hash(String, UInt64).new
+    @logs.each { |log| list[log.name] = (list[log.name]? || 0_u64) + log.first_memory if log.there?(oldest) }
+    list
   end
 
   # The load of process *row*, or of all *programs* of its name, in the

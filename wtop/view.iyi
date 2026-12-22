@@ -33,6 +33,7 @@ KEYS = [
   {"← →", "sort by the column beside"},
   {"c m i u", "sort by CPU, memory, I/O, GPU"},
   {"p n t", "sort by pid, name, threads"},
+  {"d", "sort by how much memory grew"},
   {"r", "reverse the order"},
   {"g", "one line for each program"},
   {"e", "processes as a tree"},
@@ -340,11 +341,12 @@ struct Column
 end
 
 # The columns that fit, a space between two. The name has what is left.
-def table_columns(inner : Int32, gpu : Bool) : Array(Column)
+def table_columns(inner : Int32, gpu : Bool, growth : Bool) : Array(Column)
   columns = [Column.new(SortKey::Pid, "PID", 6), Column.new(SortKey::Name, "Name", 0)]
   columns << Column.new(nil, "", 6) if inner >= 66
   columns << Column.new(SortKey::Threads, "Thr", 5) if inner >= 80
   columns << Column.new(SortKey::Memory, "Memory", 9)
+  columns << Column.new(SortKey::Growth, "Growth", 9) if growth || inner >= 100
   columns << Column.new(SortKey::Io, "I/O", 6) if inner >= 58
   columns << Column.new(SortKey::Gpu, "GPU%", 6) if gpu && inner >= 72
   columns << Column.new(SortKey::Cpu, "CPU%", 6)
@@ -369,7 +371,7 @@ end
 
 def process_panel(state : State, width : Int32, height : Int32, left : Int32, top : Int32) : Array(String)
   inner = width - 2
-  columns = table_columns(inner, !state.snapshot.gpus.empty?)
+  columns = table_columns(inner, !state.snapshot.gpus.empty?, state.sort == SortKey::Growth)
 
   headings = [] of Heading
   titles = [] of String
@@ -419,6 +421,7 @@ def process_line(state : State, line : Line, columns : Array(Column)) : String
     in SortKey::Name    then name_cell(state, line, width)
     in SortKey::Threads then paint(right(row.threads.to_s, width), Palette.dim)
     in SortKey::Memory  then right(size_text(row.memory), width)
+    in SortKey::Growth  then growth_cell(line.growth, width)
     in SortKey::Io      then quiet(rate_text(row.io), row.io < 1.0, width)
     in SortKey::Gpu     then quiet(percent(row.gpu), row.gpu < 0.05, width)
     in SortKey::Cpu
@@ -431,6 +434,15 @@ end
 
 def quiet(text : String, quiet : Bool, width : Int32) : String
   paint(right(text, width), quiet ? Palette.empty : Palette.text)
+end
+
+# "+120 MiB". Less than a megabyte is nothing much, a hundred is a lot.
+def growth_cell(growth : Int64, width : Int32) : String
+  size = growth.abs.to_u64
+  return quiet("0", true, width) if size == 0_u64
+  text = (growth < 0_i64 ? "-" : "+") + size_text(size)
+  return quiet(text, true, width) if size < 1_u64 << 20
+  paint(right(text, width), growth >= 100_i64 << 20 ? Palette.warning : Palette.text)
 end
 
 def name_cell(state : State, line : Line, width : Int32) : String

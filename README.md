@@ -39,6 +39,7 @@ Delete `%LOCALAPPDATA%\Programs\wtop` and `%APPDATA%\wtop`, and take the first o
 
 - ⏪ **Go back in time.** The last 300 samples are kept, processes and all.
 - 🔌 **Find who has a port open.** Type `:3000` and there it is.
+- 📈 **Find what leaks.** Sort by how much memory grew.
 - 🏷️ **Know your `svchost.exe`.** Each is shown with the services it runs, and found by them.
 - 🎮 **Every GPU.** AMD, Intel and NVIDIA, integrated or on a card, one or several.
 - 📦 **One line per program.** 26 `svchost.exe` become one, with their sum.
@@ -92,6 +93,7 @@ Press `?` in wtop to see them all. These are enough to start:
 | `↑` `↓` `PgUp` `PgDn` `Home` `End`, `j` `k`, the wheel, a click | move in the table |
 | `←` `→`, or a click on a heading | sort by another column |
 | `c` `m` `i` `u` `p` `n` `t` | sort by CPU, memory, I/O, GPU, pid, name, threads |
+| `d` | sort by how much memory grew since the oldest of the last 300 samples |
 | `r` | reverse the order |
 | **Look closer** | |
 | `Enter` | details: path, command line, services, user, parent, ports, connections, GPU memory, CPU graph |
@@ -138,6 +140,8 @@ Two readings depend on your hardware:
 - A GPU that nothing uses is not asked for its sensors, so that a laptop can turn it off.
 - CPU temperature is that of the hottest core. CPU power is that of the whole package, as the processor
   meters it, and is left out where Windows has no such meter.
+- A process grows from the first of the last 300 samples it is in. A program grows by the processes it
+  started since, too.
 - Ports and connections are those of now, also while looking at the past.
 - The watts of an NVIDIA GPU are the percentage Windows gives, of the most the card may draw. A second
   wtop asks their library for that at the start, and ends.
