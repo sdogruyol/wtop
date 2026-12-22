@@ -3,8 +3,13 @@
 A resource monitor for the Windows terminal, in the manner of btop, written in
 [iyi](https://iyi.dev) with [itui](https://github.com/canermastan/itui).
 
-It shows the processor (a graph and every core), memory, and a process table
-that can be sorted and filtered. It needs no administrator rights.
+- The processor and every core, memory, the GPU, the disks and the network.
+- A process table with CPU, GPU, memory and I/O, and a small CPU graph on each
+  line.
+- One line for each program, or the processes as a tree.
+- The last 300 samples are kept whole. Go back to the moment of a spike and
+  see which process it was.
+- One exe, no administrator rights, no configuration to write.
 
 ## Running
 
@@ -25,24 +30,41 @@ iyi build --release wintop.iyi -o wintop.exe
 | Key | |
 |---|---|
 | `↑` `↓` `PgUp` `PgDn` `Home` `End`, `j` `k`, the wheel, a click | move in the table |
-| `←` `→` | sort by the column beside |
-| `c` `m` `p` `n` `t` | sort by CPU, memory, pid, name, threads |
+| `←` `→`, or a click on a heading | sort by another column |
+| `c` `m` `i` `u` `p` `n` `t` | sort by CPU, memory, I/O, GPU, pid, name, threads |
 | `r` | reverse the order |
+| `g` | one line for each program |
+| `e` | the processes as a tree |
 | `f` or `/` | filter by name or pid; `Enter` keeps it, `Esc` clears it |
-| `x` or `Delete` | end the selected process, after asking; its unsaved work is lost |
-| `+` `-` | sample less or more often (500 ms to 5 s) |
+| `Enter` | details: path, command line, user, parent, CPU graph |
+| `x` or `Delete` | end the process, or all of the program, after asking; unsaved work is lost |
+| `Space` | hold the picture still |
+| `[` `]` | go back and forward in time |
+| `+` `-` | sample less or more often (250 ms to 5 s) |
+| `?` | the keys |
 | `q`, `Ctrl-C` | quit |
 
-A process's CPU is its share of the whole machine and its memory is its
-private working set, as in Task Manager.
+The sorting, the view and the interval are kept in `%APPDATA%\wintop\settings`.
+
+## What the numbers are
+
+- A process's CPU is its share of the whole machine and its memory is its
+  private working set, as in Task Manager.
+- I/O is everything a process reads and writes: disks, network and pipes.
+- GPU load is that of the busiest engine. Temperature and power are shown for
+  NVIDIA cards.
+- The network is the sum of the hardware adapters; a VPN's traffic is counted
+  on the adapter that carries it.
 
 ## Layout
 
 - `wintop.iyi`: the options and the event loop
-- `wintop/winapi.iyi`: the Windows calls, and the only `@[Unsafe]` module
-- `wintop/sampling.iyi`: percentages from two readings
-- `wintop/monitor.iyi`: sorting, filter, cursor, keys
+- `wintop/winapi.iyi`, `devices.iyi`, `counters.iyi`, `wide.iyi`: the Windows
+  calls, and the only `@[Unsafe]` modules
+- `wintop/sampling.iyi`: percentages and rates from two readings
+- `wintop/monitor.iyi`: sorting, grouping, history, cursor, keys
 - `wintop/drawing.iyi`: braille graphs, meters, panels, the screen
 - `wintop/view.iyi`: the frame
+- `wintop/settings.iyi`: what is kept between runs
 
 `iyi test` runs the tests.
