@@ -37,6 +37,7 @@ KEYS = [
   {"f  /", "filter by name, pid or port, as :8080"},
   {"Enter", "details of the process"},
   {"x  Delete", "end it, after asking"},
+  {"<  >", "lower or raise its priority"},
   {"Space", "hold the picture still"},
   {"[  ]", "go back and forward in time"},
   {"b", "go back to the busiest moment"},
@@ -404,7 +405,7 @@ def details_panel(state : State, row : ProcessRow, width : Int32, height : Int32
   facts = ["running #{uptime_text(age)}"]
   facts << "user #{plain(details.user)}" unless details.user.empty?
   facts << "by #{plain(parent)} (#{row.parent})" unless parent.empty?
-  numbers = "#{row.threads} threads  #{row.handles} handles  priority #{row.priority}"
+  numbers = "#{row.threads} threads  #{row.handles} handles  priority #{priority_text(row.priority)}"
 
   lines = [
     fact("path", details.path, inner),
@@ -424,6 +425,20 @@ def details_panel(state : State, row : ProcessRow, width : Int32, height : Int32
   history.each { |value| most = value if value > most }
   strokes(scaled(history, 4.0), inner, height - 2 - lines.size).each { |drawn| lines << paint(drawn, Palette.cpu) }
   panel("#{plain(row.name)} (#{row.pid})", "CPU peak #{percent(most)}%", lines, width, height, Palette.memory)
+end
+
+# The number as Windows has it, and the name of its class where it is one's.
+def priority_text(priority : Int32) : String
+  name = case priority
+         when  4 then " (idle)"
+         when  6 then " (below normal)"
+         when  8 then " (normal)"
+         when 10 then " (above normal)"
+         when 13 then " (high)"
+         when 24 then " (realtime)"
+         else         ""
+         end
+  "#{priority}#{name}"
 end
 
 # "tcp 80 443  udp 5353"

@@ -1,7 +1,7 @@
 module tests/end_process_test
 
 import std/process::{Process, ChildProcess, Redirect}
-import wintop/winapi::{EndError, Native, end_process, process_details}
+import wintop/winapi::{EndError, Native, end_process, process_details, shift_priority}
 
 # A program that would run for a minute if nobody ended it.
 def victim : ChildProcess
@@ -39,6 +39,34 @@ test "a pid nobody has, and wintop's own, are refused" do
   # Windows gives out multiples of four.
   assert_eq "it has already ended", reason(end_process(0xFFFFFFF0_u64, 0_u64))
   assert_eq "this is wintop; q quits", reason(end_process(Process.pid.to_u64, 0_u64))
+end
+
+def priority(pid : UInt64) : Int32
+  found = Native.new.processes.or_panic.find { |process| process.pid == pid }
+  found.nil? ? -1 : found.priority
+end
+
+def shifted(pid : UInt64, started : UInt64, up : Bool) : String
+  outcome = shift_priority(pid, started, up)
+  outcome.is_a?(EndError) ? outcome.message : outcome
+end
+
+test "a priority goes a step at a time, and stops at both ends" do
+  child = victim
+  pid = child.pid.to_u64
+  at = started(pid)
+  names = [] of String
+  4.times { names << shifted(pid, at, false) }
+  assert_eq "idle", names[3]
+  assert_eq 4, priority(pid)
+  names = [] of String
+  5.times { names << shifted(pid, at, true) }
+  assert_eq ["below normal", "normal", "above normal", "high", "high"], names
+  assert_eq 13, priority(pid)
+  assert_eq "it has already ended", shifted(pid, at - 1_u64, false)
+  assert_eq 13, priority(pid)
+  child.kill
+  child.wait
 end
 
 test "a process's path and command line are its own, and not another's" do

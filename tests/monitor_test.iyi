@@ -203,6 +203,17 @@ test "going back shows an old sample, which stays while new ones come" do
   assert_eq "newer.exe", s.lines[0].row.name
 end
 
+test "< and > are for the processes under the cursor, once" do
+  s = state(family)
+  type(s, "g<")
+  chosen = s.take_shifted
+  assert !chosen.nil? && chosen[0].size == 3 && !chosen[1]
+  assert_nil s.take_shifted
+  type(s, "g>")
+  chosen = s.take_shifted
+  assert !chosen.nil? && chosen[0].size == 1 && chosen[1]
+end
+
 test "b goes to the busiest sample, of what the table is sorted by" do
   s = state([row(1, "a.exe", 1.0, 1)])
   s.update(snapshot([row(2, "busy.exe", 90.0, 1)], at: 1, cpu: 95.0))

@@ -106,6 +106,7 @@ pub class State
   # What came of it, until the next key.
   getter notice : String
   @confirmed : Array(ProcessRow)
+  @shifted : {Array(ProcessRow), Bool}?
   @interval : Int32
   @place : Place
   # What the cursor stays on while the table moves under it; nil until the
@@ -135,6 +136,7 @@ pub class State
     @doomed = [] of ProcessRow
     @notice = ""
     @confirmed = [] of ProcessRow
+    @shifted = nil
     @interval = 2
     @place = Place.new(1, 1, 1, [] of Heading)
     @followed = nil
@@ -328,6 +330,13 @@ pub class State
     rows
   end
 
+  # The processes whose priority is to change, and whether up, once.
+  def take_shifted : {Array(ProcessRow), Bool}?
+    shifted = @shifted
+    @shifted = nil
+    shifted
+  end
+
   def tell(notice : String) : Nil
     @notice = notice
   end
@@ -410,6 +419,8 @@ pub class State
     when "x"      then ask
     when "?"      then @helping = true
     when "b"      then busiest
+    when "<"      then shift(false)
+    when ">"      then shift(true)
     when "[", "," then travel(1)
     when "]", "." then travel(-1)
     when "+", "=" then @interval += 1 if @interval < INTERVALS.size - 1
@@ -499,6 +510,12 @@ pub class State
   private def ask : Nil
     line = current
     @doomed = line.members if line.is_a?(Line)
+    nil
+  end
+
+  private def shift(up : Bool) : Nil
+    line = current
+    @shifted = {line.members, up} if line.is_a?(Line)
     nil
   end
 

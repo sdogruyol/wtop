@@ -40,6 +40,7 @@ iyi build --release wintop.iyi -o wintop.exe
 | `f` or `/` | filter by name, by pid, or by open port as `:8080` (`:` alone for any); `Enter` keeps it, `Esc` clears it |
 | `Enter` | details: path, command line, user, parent, ports, connections, CPU graph |
 | `x` or `Delete` | end the process, or all of the program, after asking; unsaved work is lost |
+| `<` `>` | lower or raise the priority of the process, or of all of the program |
 | `Space` | hold the picture still |
 | `[` `]` | go back and forward in time |
 | `b` | go back to the busiest moment: of memory or the GPU when sorted by it, of the CPU otherwise |

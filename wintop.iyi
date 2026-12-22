@@ -7,7 +7,7 @@ import std/time::{Time}
 import wintop/drawing::{Screen}
 import wintop/sampling::{Sampler, Snapshot, ProcessRow}
 import wintop/sockets::{sockets}
-import wintop/winapi::{NativeError, EndError, end_process, process_details}
+import wintop/winapi::{NativeError, EndError, end_process, process_details, shift_priority}
 import wintop/monitor::{State}
 import wintop/settings::{load_settings, save_settings}
 import wintop/view::{frame}
@@ -71,6 +71,30 @@ def end_confirmed(state : State) : Bool
   refused.size < rows.size
 end
 
+# Changes the priority of the processes the person chose.
+def shift_chosen(state : State) : Nil
+  chosen = state.take_shifted
+  return if chosen.nil?
+  rows = chosen[0]
+  now = ""
+  refused = [] of String
+  rows.each do |row|
+    outcome = shift_priority(row.pid, row.started, chosen[1])
+    case outcome
+    in String   then now = outcome
+    in EndError then refused << outcome.message
+    end
+  end
+  name = rows.size == 1 ? "#{rows[0].name} (#{rows[0].pid})" : rows[0].name
+  if refused.size == rows.size
+    state.tell("The priority of #{name} was not changed: #{refused[0]}")
+  elsif refused.empty?
+    state.tell("The priority of #{name} is #{now} now")
+  else
+    state.tell("The priority of #{rows.size - refused.size} of #{rows.size} processes of #{name} is #{now} now; the first refused: #{refused[0]}")
+  end
+end
+
 # Asks Windows about the process whose details are open, once, and about the
 # sockets once a sample while they are shown.
 def describe(state : State) : Nil
@@ -124,6 +148,7 @@ def watch(sampler : Sampler, state : State) : Nil
         if key.is_a?(KeyEvent) && !key.none? && state.press(key)
           # Soon enough to see it gone, whatever the interval.
           due = now_ms + 250 if end_confirmed(state)
+          shift_chosen(state)
           more.send(true)
         else
           running = false

@@ -39,6 +39,8 @@ lib ::LibWintopKernel
   fun GetProcessTimes(process : Void*, created : UInt64*, exited : UInt64*, kernel : UInt64*, user : UInt64*) : Int32
   fun IsProcessCritical(process : Void*, critical : Int32*) : Int32
   fun TerminateProcess(process : Void*, exit_code : Int32) : Int32
+  fun GetPriorityClass(process : Void*) : UInt32
+  fun SetPriorityClass(process : Void*, priority : UInt32) : Int32
   fun CloseHandle(handle : Void*) : Int32
   fun GetCurrentProcessId : Int32
   fun GetLastError : Int32
@@ -137,7 +139,7 @@ CORE_RECORD            =                     48
 HKEY_LOCAL_MACHINE     = 0xFFFFFFFF80000002_u64
 ANY_TYPE               =             0xFFFF_u32
 
-# Why a process was not ended.
+# Why a process was not ended, or its priority not changed.
 pub struct EndError
   getter reason : String
 
@@ -152,6 +154,7 @@ impl Error for EndError
 end
 
 PROCESS_TERMINATE                 =    0x1_u32
+PROCESS_SET_INFORMATION           =  0x200_u32
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000_u32
 ERROR_ACCESS_DENIED               =          5
 ERROR_INVALID_PARAMETER           =         87
@@ -164,7 +167,15 @@ pub def end_process(pid : UInt64, started : UInt64) : Nil | EndError
   process = LibWintopKernel.OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid.to_u32)
   return refusal if process.address == 0_u64
   defer LibWintopKernel.CloseHandle(process)
+  objection = untouchable(process, started)
+  return objection if objection.is_a?(EndError)
+  return refusal if LibWintopKernel.TerminateProcess(process, 1) == 0
+  nil
+end
 
+# Why *process* is to be left alone, if it is: it is not the one that started
+# at *started*, or Windows stops without it.
+def untouchable(process : Pointer(Void), started : UInt64) : Nil | EndError
   created = 0_u64
   exited = 0_u64
   kernel = 0_u64
@@ -173,13 +184,36 @@ pub def end_process(pid : UInt64, started : UInt64) : Nil | EndError
     return refusal
   end
   return EndError.new("it has already ended") if created != started
-
   critical = 0
   return refusal if LibWintopKernel.IsProcessCritical(process, pointerof(critical)) == 0
-  return EndError.new("Windows cannot run without it") if critical != 0
+  critical == 0 ? nil : EndError.new("Windows cannot run without it")
+end
 
-  return refusal if LibWintopKernel.TerminateProcess(process, 1) == 0
-  nil
+# The priority classes from the least to the most, and their names. Realtime
+# is not among them: a busy process there leaves the mouse no time to move.
+PRIORITIES     = [0x40_u32, 0x4000_u32, 0x20_u32, 0x8000_u32, 0x80_u32]
+PRIORITY_NAMES = ["idle", "below normal", "normal", "above normal", "high"]
+REALTIME       = 0x100_u32
+
+# Moves process *pid*, if it is still the one that started at *started*, one
+# priority up or down, and answers the name of the one it has then.
+pub def shift_priority(pid : UInt64, started : UInt64, up : Bool) : String | EndError
+  process = LibWintopKernel.OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid.to_u32)
+  return refusal if process.address == 0_u64
+  defer LibWintopKernel.CloseHandle(process)
+  objection = untouchable(process, started)
+  return objection if objection.is_a?(EndError)
+  now = LibWintopKernel.GetPriorityClass(process)
+  return refusal if now == 0_u32
+  # From realtime there is only down, to the highest here.
+  return EndError.new("it runs in realtime") if now == REALTIME && up
+  at = now == REALTIME ? PRIORITIES.size : (PRIORITIES.index(now) || 2)
+  to = up ? at + 1 : at - 1
+  to = 0 if to < 0
+  to = PRIORITIES.size - 1 if to >= PRIORITIES.size
+  return PRIORITY_NAMES[to] if PRIORITIES[to] == now
+  return refusal if LibWintopKernel.SetPriorityClass(process, PRIORITIES[to]) == 0
+  PRIORITY_NAMES[to]
 end
 
 # The path, the command line and the user of process *pid*, if it is still
