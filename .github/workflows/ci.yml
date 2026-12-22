@@ -1,0 +1,138 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push stops the older run; a tag's run is never cut short.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  IYI_VERSION: 0.22.0
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install iyi
+        shell: pwsh
+        run: |
+          foreach ($i in 1..5) {
+            try {
+              irm -MaximumRetryCount 5 -RetryIntervalSec 5 https://raw.githubusercontent.com/iyilang/iyi/v$env:IYI_VERSION/install.ps1 | iex
+              break
+            } catch {
+              if ($i -eq 5) { throw }
+              Write-Host "install failed ($_), retrying in 20 s"
+              Start-Sleep 20
+            }
+          }
+          "$env:LOCALAPPDATA\Programs\iyi\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      - name: Module cache
+        uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\iyi\cache\mod
+          key: iyi-mod-${{ env.IYI_VERSION }}-${{ hashFiles('iyi.sum') }}
+
+      - name: Format
+        run: iyi fmt --check .
+
+      - name: Test
+        run: iyi test
+
+      # iyi links to VCRUNTIME140.dll, which Windows does not come with. The
+      # linker reads LINK before its command line, so the static one wins; the
+      # rest of the C library is part of Windows 10 and 11.
+      - name: Build
+        env:
+          LINK: libcmt.lib libvcruntime.lib /NODEFAULTLIB:libucrt.lib
+        run: iyi build --release wtop.iyi -o wtop.exe
+
+      - name: Check the exe
+        shell: pwsh
+        run: |
+          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$PWD\wtop.exe"))
+          if ($text -match '(?i)(vcruntime|msvcp)\d+\w*\.dll') { throw "the exe needs $($Matches[0]), which Windows does not come with" }
+          $version = .\wtop.exe --version
+          $version
+          if ($env:GITHUB_REF -like 'refs/tags/v*' -and $version -ne "wtop $($env:GITHUB_REF_NAME.Substring(1))") {
+            throw "the exe says $version, the tag $env:GITHUB_REF_NAME"
+          }
+          $frame = @(.\wtop.exe --once 120x40)
+          if ($LASTEXITCODE -ne 0 -or $frame.Count -ne 40) { throw "a frame of $($frame.Count) lines, exit code $LASTEXITCODE" }
+          $frame -replace '\x1b\[[0-9;]*m'
+
+      - name: Checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash wtop.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  wtop.exe" | Out-File -Encoding ascii wtop.exe.sha256
+          Get-Content wtop.exe.sha256
+
+      # In the PowerShell that Windows comes with. The second time is an update.
+      - name: Install it
+        shell: powershell
+        env:
+          WTOP_FROM: ${{ github.workspace }}
+        run: |
+          foreach ($i in 1..2) { Get-Content -Raw install.ps1 | iex }
+          if ((Get-Command wtop).Source -ne "$env:LOCALAPPDATA\Programs\wtop\wtop.exe") { throw 'wtop is not on the PATH of this window' }
+          $path = [Environment]::GetEnvironmentVariable('Path', 'User') -split ';'
+          if (@($path -eq "$env:LOCALAPPDATA\Programs\wtop").Count -ne 1) { throw "the user's PATH does not have wtop once: $path" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wtop
+          path: |
+            wtop.exe
+            wtop.exe.sha256
+          if-no-files-found: error
+
+  # A tag v* becomes a release, with the exe that passed the checks above and
+  # the tag's message as its notes.
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: wtop
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          # checkout leaves the tag without its message.
+          git fetch --force origin "refs/tags/$tag:refs/tags/$tag"
+          sha256sum -c <(tr -d '\r' < wtop.exe.sha256)
+          gh release create "$tag" wtop.exe wtop.exe.sha256 --verify-tag --title "wtop ${tag#v}" --notes-from-tag
+
+  # What the README tells people to run, on a machine that has never seen wtop.
+  installed:
+    needs: release
+    runs-on: windows-latest
+    steps:
+      - name: Install the release with the one line
+        shell: powershell
+        run: |
+          irm https://raw.githubusercontent.com/sdogruyol/wtop/master/install.ps1 | iex
+          $version = wtop --version
+          if ($version -ne "wtop $($env:GITHUB_REF_NAME.Substring(1))") { throw "installed $version" }

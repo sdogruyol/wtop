@@ -159,7 +159,8 @@ iyi run wtop.iyi
 iyi test
 ```
 
-`wtop --once 120x40` prints a single frame and exits.
+`wtop --once 120x40` prints a single frame and exits. A tag such as `v0.4.0` makes
+[CI](.github/workflows/ci.yml) build, check and publish a release.
 
 <details>
 <summary><b>Where things are</b></summary>
