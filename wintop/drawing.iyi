@@ -21,6 +21,10 @@ pub struct Palette
     Color.hex("#E11D48")
   end
 
+  def self.warning : Color
+    Color.hex("#FACC15")
+  end
+
   def self.text : Color
     Color.hex("#F8FAFC")
   end

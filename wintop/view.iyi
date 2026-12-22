@@ -190,8 +190,20 @@ def plain(name : String) : String
   end
 end
 
-# The keys, as many as fit.
+# The question being asked, what came of the last one, or the keys.
 def footer(state : State, width : Int32) : String
+  doomed = state.doomed
+  if doomed.is_a?(ProcessRow)
+    keys = " y end it, any other key keeps it "
+    question = fit(" End #{plain(doomed.name)} (#{doomed.pid})?", width - keys.size)
+    return paint(question, Palette.warning, true) + paint(keys, Palette.dim)
+  end
+  return paint(fit(" " + state.notice, width), Palette.warning) unless state.notice.empty?
+  keys_line(state, width)
+end
+
+# As many of the keys as fit.
+def keys_line(state : State, width : Int32) : String
   bindings = if state.editing
                [
                  KeyBinding.on("enter", "enter", "keep"),
@@ -204,6 +216,7 @@ def footer(state : State, width : Int32) : String
                  KeyBinding.on("left", "←→", "sort"),
                  KeyBinding.on("r", "r", "reverse"),
                  KeyBinding.on("f", "f", "filter"),
+                 KeyBinding.on("x", "x", "end process"),
                  KeyBinding.on("+", "+-", "interval"),
                ]
              end

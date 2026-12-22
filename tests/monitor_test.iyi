@@ -9,7 +9,7 @@ import wintop/winapi::{MemoryInfo}
 GIB = 1_u64 << 30
 
 def row(pid : Int32, name : String, cpu : Float64, memory : Int32) : ProcessRow
-  ProcessRow.new(pid.to_u64, name, pid, cpu, memory.to_u64)
+  ProcessRow.new(pid.to_u64, name, pid, cpu, memory.to_u64, 0_u64)
 end
 
 def snapshot(rows : Array(ProcessRow), cores : Int32 = 4) : Snapshot
@@ -125,6 +125,64 @@ test "every frame is exactly the terminal's size" do
       end
     end
   end
+end
+
+def ended(state : State) : UInt64?
+  row = state.take_confirmed
+  row.is_a?(ProcessRow) ? row.pid : nil
+end
+
+test "only y ends a process, and only once" do
+  s = state
+  type(s, "x")
+  assert_nil ended(s)
+  type(s, "y")
+  assert_eq 30_u64, ended(s)
+  assert_nil ended(s)
+  ["n", "\r", "\e", " ", "x", "q"].each do |answer|
+    type(s, "\e[3~" + answer)
+    assert_nil ended(s)
+    assert_nil s.doomed
+  end
+  type(s, "y")
+  assert_nil ended(s)
+end
+
+test "the process asked about stays the one, whatever takes its row" do
+  s = state
+  type(s, "x")
+  s.update(snapshot([row(10, "beta.exe", 99.0, 300), row(30, "gamma.exe", 9.0, 100)]))
+  assert_eq 10_u64, s.rows[s.cursor].pid
+  type(s, "\e[<0;5;5m\e[<64;5;5M")
+  type(s, "y")
+  assert_eq 30_u64, ended(s)
+end
+
+test "x with nothing listed, or in the filter, asks nothing" do
+  s = state([] of ProcessRow)
+  type(s, "x")
+  assert_nil s.doomed
+  s = state
+  type(s, "fx")
+  assert_nil s.doomed
+  assert_eq "x", s.filter
+end
+
+test "the footer asks about the process by name and pid, then tells" do
+  rows = [row(4242, "a_process_with_a_name_longer_than_any_terminal_here_is_wide.exe", 1.0, 0)]
+  s = state(rows)
+  type(s, "x")
+  [60, 80, 160].each do |width|
+    line = Ansi.strip(frame(s, width, 24)[23])
+    assert_eq width, line.size
+    assert line.includes?("y end it")
+  end
+  assert Ansi.strip(frame(s, 160, 24)[23]).includes?("wide.exe (4242)?")
+  type(s, "n")
+  s.tell("Ended it")
+  assert Ansi.strip(frame(s, 80, 24)[23]).starts_with?(" Ended it ")
+  type(s, "j")
+  assert_eq "", s.notice
 end
 
 test "a narrow memory panel drops the commit limit, not the commit" do

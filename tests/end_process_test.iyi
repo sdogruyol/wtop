@@ -1,0 +1,42 @@
+module tests/end_process_test
+
+import std/process::{Process, ChildProcess, Redirect}
+import wintop/winapi::{EndError, Native, end_process}
+
+# A program that would run for a minute if nobody ended it.
+def victim : ChildProcess
+  Process.spawn("ping", ["-n", "60", "127.0.0.1"], output: Redirect::Null).or_panic
+end
+
+def started(pid : UInt64) : UInt64
+  found = Native.new.processes.or_panic.find { |process| process.pid == pid }
+  raise "no process #{pid}" if found.nil?
+  found.started
+end
+
+def reason(outcome : Nil | EndError) : String
+  outcome.is_a?(EndError) ? outcome.message : "ended"
+end
+
+test "a process is ended" do
+  child = victim
+  pid = child.pid.to_u64
+  assert_eq "ended", reason(end_process(pid, started(pid)))
+  status = child.wait
+  assert_eq 1, status.is_a?(Cancelled) ? -1 : status.exit_code
+end
+
+test "a pid that is another process's now is left alone" do
+  child = victim
+  pid = child.pid.to_u64
+  assert_eq "it has already ended", reason(end_process(pid, started(pid) - 1_u64))
+  assert !child.ended?
+  child.kill
+  child.wait
+end
+
+test "a pid nobody has, and wintop's own, are refused" do
+  # Windows gives out multiples of four.
+  assert_eq "it has already ended", reason(end_process(0xFFFFFFF0_u64, 0_u64))
+  assert_eq "this is wintop; q quits", reason(end_process(Process.pid.to_u64, 0_u64))
+end

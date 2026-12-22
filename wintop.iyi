@@ -5,8 +5,8 @@ import std/int
 import std/text
 import std/time::{Time}
 import wintop/drawing::{Screen}
-import wintop/sampling::{Sampler, Snapshot}
-import wintop/winapi::{NativeError}
+import wintop/sampling::{Sampler, Snapshot, ProcessRow}
+import wintop/winapi::{NativeError, EndError, end_process}
 import wintop/monitor::{State}
 import wintop/view::{frame}
 import itui/src/tui::{KeyEvent, Terminal}
@@ -48,6 +48,20 @@ def refresh(sampler : Sampler, state : State) : Nil
   nil
 end
 
+# Ends the process the person said yes to, if there is one, and answers
+# whether it did.
+def end_confirmed(state : State) : Bool
+  row = state.take_confirmed
+  return false unless row.is_a?(ProcessRow)
+  refused = end_process(row.pid, row.started)
+  if refused.is_a?(EndError)
+    state.tell("#{row.name} (#{row.pid}) was not ended: #{refused.message}")
+    return false
+  end
+  state.tell("Ended #{row.name} (#{row.pid})")
+  true
+end
+
 def once(columns : Int32, rows : Int32) : Nil
   sampler = Sampler.new
   state = start(sampler)
@@ -86,6 +100,8 @@ def watch(sampler : Sampler, state : State) : Nil
       select
       when key = keys.receive
         if key.is_a?(KeyEvent) && !key.none? && state.press(key)
+          # Soon enough to see it gone, whatever the interval.
+          due = now_ms + 250 if end_confirmed(state)
           more.send(true)
         else
           running = false

@@ -29,6 +29,7 @@ iyi build --release wintop.iyi -o wintop.exe
 | `c` `m` `p` `n` `t` | sort by CPU, memory, pid, name, threads |
 | `r` | reverse the order |
 | `f` or `/` | filter by name or pid; `Enter` keeps it, `Esc` clears it |
+| `x` or `Delete` | end the selected process, after asking; its unsaved work is lost |
 | `+` `-` | sample less or more often (500 ms to 5 s) |
 | `q`, `Ctrl-C` | quit |
 

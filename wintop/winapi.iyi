@@ -33,6 +33,13 @@ lib ::LibWintopKernel
 
   fun K32GetPerformanceInfo(info : PerformanceInfo*, size : UInt32) : Int32
   fun GetTickCount64 : UInt64
+  fun OpenProcess(access : UInt32, inherit : Int32, pid : UInt32) : Void*
+  fun GetProcessTimes(process : Void*, created : UInt64*, exited : UInt64*, kernel : UInt64*, user : UInt64*) : Int32
+  fun IsProcessCritical(process : Void*, critical : Int32*) : Int32
+  fun TerminateProcess(process : Void*, exit_code : Int32) : Int32
+  fun CloseHandle(handle : Void*) : Int32
+  fun GetCurrentProcessId : Int32
+  fun GetLastError : Int32
 end
 
 @[Link("advapi32")]
@@ -104,6 +111,61 @@ STATUS_LENGTH_MISMATCH =            -1073741820
 CORE_RECORD            =                     48
 HKEY_LOCAL_MACHINE     = 0xFFFFFFFF80000002_u64
 RRF_RT_REG_SZ          =                  2_u32
+
+# Why a process was not ended.
+pub struct EndError
+  getter reason : String
+
+  def initialize(@reason : String)
+  end
+end
+
+impl Error for EndError
+  def message : String
+    @reason
+  end
+end
+
+PROCESS_TERMINATE                 =    0x1_u32
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000_u32
+ERROR_ACCESS_DENIED               =          5
+ERROR_INVALID_PARAMETER           =         87
+
+# Ends process *pid*, if it is still the one that started at *started*: the
+# pid of a process that ended is given to another. One whose end stops
+# Windows is refused, and so is wintop, which has a terminal to put back.
+pub def end_process(pid : UInt64, started : UInt64) : Nil | EndError
+  return EndError.new("this is wintop; q quits") if pid == LibWintopKernel.GetCurrentProcessId.to_u64
+  process = LibWintopKernel.OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid.to_u32)
+  return refusal if process.address == 0_u64
+  defer LibWintopKernel.CloseHandle(process)
+
+  created = 0_u64
+  exited = 0_u64
+  kernel = 0_u64
+  user = 0_u64
+  if LibWintopKernel.GetProcessTimes(process, pointerof(created), pointerof(exited), pointerof(kernel), pointerof(user)) == 0
+    return refusal
+  end
+  return EndError.new("it has already ended") if created != started
+
+  critical = 0
+  return refusal if LibWintopKernel.IsProcessCritical(process, pointerof(critical)) == 0
+  return EndError.new("Windows cannot run without it") if critical != 0
+
+  return refusal if LibWintopKernel.TerminateProcess(process, 1) == 0
+  nil
+end
+
+# The last call's failure, in words.
+def refusal : EndError
+  code = LibWintopKernel.GetLastError
+  case code
+  when ERROR_ACCESS_DENIED     then EndError.new("access denied")
+  when ERROR_INVALID_PARAMETER then EndError.new("it has already ended")
+  else                              EndError.new("Windows error #{code}")
+  end
+end
 
 # The reader keeps its buffer between samples; the process list is a few
 # hundred kilobytes and is asked for every tick.

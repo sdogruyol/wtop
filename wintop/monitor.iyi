@@ -34,6 +34,11 @@ pub class State
   # The first row the table shows, and how many it can.
   getter offset : Int32
   getter page : Int32
+  # The process the person is asked about ending, as it was when they asked.
+  getter doomed : ProcessRow?
+  # What came of it, until the next key.
+  getter notice : String
+  @confirmed : ProcessRow?
   @interval : Int32
   # Where the table's first row is on the screen, for the mouse.
   @table_top : Int32
@@ -55,6 +60,9 @@ pub class State
     @interval = 1
     @table_top = 0
     @followed = nil
+    @doomed = nil
+    @notice = ""
+    @confirmed = nil
     arrange
   end
 
@@ -78,9 +86,30 @@ pub class State
     scroll
   end
 
+  # The process to end, once, after the person said yes.
+  def take_confirmed : ProcessRow?
+    row = @confirmed
+    @confirmed = nil
+    row
+  end
+
+  def tell(notice : String) : Nil
+    @notice = notice
+  end
+
   # Answers false when the key ends the program.
   def press(key : KeyEvent) : Bool
     return false if key.is_ctrl_c?
+    doomed = @doomed
+    if doomed.is_a?(ProcessRow)
+      # Only y is a yes. The mouse is no answer: letting go of a button is
+      # an event too.
+      return true if key.is_mouse?
+      @confirmed = doomed if key.kind == KeyKind::Char && key.text.downcase == "y"
+      @doomed = nil
+      return true
+    end
+    @notice = "" unless key.is_mouse?
     if key.is_mouse?
       point(key)
     elsif @editing
@@ -106,6 +135,7 @@ pub class State
     when "n"      then sort_on(SortKey::Name)
     when "t"      then sort_on(SortKey::Threads)
     when "f", "/" then @editing = true
+    when "x"      then ask
     when "+", "=" then @interval += 1 if @interval < INTERVALS.size - 1
     when "-"      then @interval -= 1 if @interval > 0
     when "r"
@@ -126,7 +156,13 @@ pub class State
     when KeyKind::Right    then sort_by(1)
     when KeyKind::Home     then top
     when KeyKind::Escape   then search("")
+    when KeyKind::Delete   then ask
     end
+    nil
+  end
+
+  private def ask : Nil
+    @doomed = @rows[@cursor] unless @rows.empty?
     nil
   end
 
