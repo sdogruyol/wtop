@@ -49,6 +49,11 @@ jobs:
       - name: Format
         run: iyi fmt --check .
 
+      # Before the tests, which run side by side: on an empty cache they would
+      # all fetch itui at once, and one of them is then denied access to it.
+      - name: Type-check
+        run: iyi check wtop.iyi
+
       - name: Test
         run: iyi test
 
