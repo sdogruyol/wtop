@@ -11,6 +11,8 @@ lib ::LibWtopNt
   # The class numbers: 5 is SystemProcessInformation, 8 is
   # SystemProcessorPerformanceInformation.
   fun NtQuerySystemInformation(kind : UInt32, info : Void*, length : UInt32, needed : UInt32*) : Int32
+  # The same of one group of processors.
+  fun NtQuerySystemInformationEx(kind : UInt32, group : Void*, size : UInt32, info : Void*, length : UInt32, needed : UInt32*) : Int32
   # Class 60 is ProcessCommandLineInformation, 114 is
   # ProcessNetworkIoCounters, which came with Windows 11 24H2.
   fun NtQueryInformationProcess(process : Void*, kind : UInt32, info : Void*, length : UInt32, needed : UInt32*) : Int32
@@ -37,6 +39,7 @@ lib ::LibWtopKernel
   end
 
   fun K32GetPerformanceInfo(info : PerformanceInfo*, size : UInt32) : Int32
+  fun GetActiveProcessorGroupCount : UInt16
   fun GetTickCount64 : UInt64
   fun GetSystemPowerStatus(status : UInt8*) : Int32
   fun OpenProcess(access : UInt32, inherit : Int32, pid : UInt32) : Void*
@@ -128,7 +131,6 @@ pub struct MemoryInfo
   end
 end
 
-# A call Windows refused, by name and by the status it answered.
 # *seconds* is how long it lasts, 0 if that is not known.
 pub struct Battery
   getter percent : Int32
@@ -139,6 +141,7 @@ pub struct Battery
   end
 end
 
+# A call Windows refused, by name and by the status it answered.
 pub struct NativeError
   getter call : String
   getter status : Int32
@@ -417,14 +420,17 @@ pub class Native
     threads > 0
   end
 
-  # Every logical processor in this processor group.
+  # Every logical processor. Windows has them in groups of 64 at most, and
+  # answers for one group at a time.
   def cores : Array(CoreTimes) | NativeError
-    length = query(PROCESSOR_PERFORMANCE, CORE_RECORD)!
-    list = Array(CoreTimes).new(length // CORE_RECORD)
-    (length // CORE_RECORD).times do |i|
-      record = @buffer + i * CORE_RECORD
-      # The kernel time counts the idle time in it.
-      list << CoreTimes.new(word(record, 0), word(record, 8) + word(record, 16))
+    list = Array(CoreTimes).new(64)
+    LibWtopKernel.GetActiveProcessorGroupCount.to_i32.times do |group|
+      length = query(PROCESSOR_PERFORMANCE, CORE_RECORD, group)!
+      (length // CORE_RECORD).times do |i|
+        record = @buffer + i * CORE_RECORD
+        # The kernel time counts the idle time in it.
+        list << CoreTimes.new(word(record, 0), word(record, 8) + word(record, 16))
+      end
     end
     list
   end
@@ -490,12 +496,17 @@ pub class Native
 
   # Fills the buffer, growing it until the answer fits, and answers how many
   # bytes of it are the answer's. The processors' class refuses a length
-  # that is not a whole number of its records.
-  private def query(kind : UInt32, record : Int32 = 1) : Int32 | NativeError
+  # that is not a whole number of its records, and is asked about a *group*.
+  private def query(kind : UInt32, record : Int32 = 1, group : Int32 = -1) : Int32 | NativeError
     needed = 0_u32
+    number = (group < 0 ? 0 : group).to_u16
     8.times do
-      length = @capacity - @capacity % record
-      status = LibWtopNt.NtQuerySystemInformation(kind, @buffer.as(Void*), length.to_u32, pointerof(needed))
+      length = (@capacity - @capacity % record).to_u32
+      status = if group < 0
+                 LibWtopNt.NtQuerySystemInformation(kind, @buffer.as(Void*), length, pointerof(needed))
+               else
+                 LibWtopNt.NtQuerySystemInformationEx(kind, pointerof(number).as(Void*), 2_u32, @buffer.as(Void*), length, pointerof(needed))
+               end
       return needed.to_i32 if status >= 0
       return NativeError.new("NtQuerySystemInformation", status) if status != STATUS_LENGTH_MISMATCH
       # Processes start between the two calls, so more than was asked for.
