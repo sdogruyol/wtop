@@ -11,6 +11,7 @@ A resource monitor for the Windows terminal, in the manner of btop, written in
   have it found with `b`, and see which process it was.
 - Which process has a port open: filter by `:8080`. The details of a process
   tell its ports and whom it is connected to.
+- Six themes, one of them for light backgrounds.
 - One exe, no administrator rights, no configuration to write.
 
 ## Running
@@ -45,10 +46,11 @@ iyi build --release wintop.iyi -o wintop.exe
 | `[` `]` | go back and forward in time |
 | `b` | go back to the busiest moment: of memory or the GPU when sorted by it, of the CPU otherwise |
 | `+` `-` | sample less or more often (250 ms to 5 s) |
+| `T` | another theme |
 | `?` | the keys |
 | `q`, `Ctrl-C` | quit |
 
-The sorting, the view and the interval are kept in `%APPDATA%\wintop\settings`.
+The sorting, the view, the interval and the theme are kept in `%APPDATA%\wintop\settings`.
 
 ## What the numbers are
 
@@ -75,6 +77,7 @@ The sorting, the view and the interval are kept in `%APPDATA%\wintop\settings`.
 - `wintop/monitor.iyi`: sorting, grouping, history, cursor, keys
 - `wintop/drawing.iyi`: braille graphs, meters, panels, the screen
 - `wintop/width.iyi`: how many columns a text takes
+- `wintop/themes.iyi`: the colours
 - `wintop/view.iyi`: the frame
 - `wintop/settings.iyi`: what is kept between runs
 

@@ -1,0 +1,79 @@
+# The colours wintop can wear. The background is always the terminal's own.
+module wintop/themes
+
+import itui/src/tui::{Color}
+
+pub struct Theme
+  getter name : String
+  # The panels.
+  getter cpu : Color
+  getter memory : Color
+  getter processes : Color
+  getter gpu : Color
+  getter disks : Color
+  getter network : Color
+  getter sent : Color
+  # What to look at, what to read, what not to, and what is not there.
+  getter warning : Color
+  getter text : Color
+  getter dim : Color
+  getter empty : Color
+  # A load of 0, 50 and 100: red, green and blue.
+  getter low : {Int32, Int32, Int32}
+  getter middle : {Int32, Int32, Int32}
+  getter high : {Int32, Int32, Int32}
+  # The line under the cursor.
+  getter chosen : Color
+  getter chosen_text : Color
+
+  # *panels* are the seven of the panels, *texts* the four after them,
+  # *loads* the three of a load and *cursor* its background and text.
+  def initialize(@name : String, panels : Array(Int32), texts : Array(Int32), loads : Array(Int32), cursor : Array(Int32))
+    @cpu = color(panels[0])
+    @memory = color(panels[1])
+    @processes = color(panels[2])
+    @gpu = color(panels[3])
+    @disks = color(panels[4])
+    @network = color(panels[5])
+    @sent = color(panels[6])
+    @warning = color(texts[0])
+    @text = color(texts[1])
+    @dim = color(texts[2])
+    @empty = color(texts[3])
+    @low = parts(loads[0])
+    @middle = parts(loads[1])
+    @high = parts(loads[2])
+    @chosen = color(cursor[0])
+    @chosen_text = color(cursor[1])
+  end
+end
+
+def parts(rgb : Int32) : {Int32, Int32, Int32}
+  {rgb >> 16, (rgb >> 8) & 0xFF, rgb & 0xFF}
+end
+
+def color(rgb : Int32) : Color
+  Color.rgb(rgb >> 16, (rgb >> 8) & 0xFF, rgb & 0xFF)
+end
+
+pub THEMES = [
+  Theme.new("wintop",
+    [0x10B981, 0xF59E0B, 0xE11D48, 0xA78BFA, 0x38BDF8, 0x22D3EE, 0xF472B6],
+    [0xFACC15, 0xF8FAFC, 0x94A3B8, 0x334155], [0x10B981, 0xFACC15, 0xEF4444], [0xBE123C, 0xFFFFFF]),
+  Theme.new("nord",
+    [0xA3BE8C, 0xEBCB8B, 0x81A1C1, 0xB48EAD, 0x5E81AC, 0x88C0D0, 0xD08770],
+    [0xEBCB8B, 0xECEFF4, 0x9AA5B8, 0x434C5E], [0xA3BE8C, 0xEBCB8B, 0xBF616A], [0x5E81AC, 0xFFFFFF]),
+  Theme.new("gruvbox",
+    [0xB8BB26, 0xFABD2F, 0xFB4934, 0xD3869B, 0x83A598, 0x8EC07C, 0xFE8019],
+    [0xFABD2F, 0xEBDBB2, 0xA89984, 0x504945], [0x98971A, 0xD79921, 0xFB4934], [0xD79921, 0x1D2021]),
+  Theme.new("dracula",
+    [0x50FA7B, 0xFFB86C, 0xFF79C6, 0xBD93F9, 0x6272A4, 0x8BE9FD, 0xFF79C6],
+    [0xF1FA8C, 0xF8F8F2, 0x9AA3C7, 0x44475A], [0x50FA7B, 0xF1FA8C, 0xFF5555], [0xBD93F9, 0x21222C]),
+  Theme.new("gray",
+    [0xB0B0B0, 0xB0B0B0, 0xB0B0B0, 0xB0B0B0, 0xB0B0B0, 0xB0B0B0, 0x808080],
+    [0xFFFFFF, 0xE8E8E8, 0x9A9A9A, 0x444444], [0x7A7A7A, 0xB8B8B8, 0xFFFFFF], [0xE0E0E0, 0x101010]),
+  # For a terminal with a light background.
+  Theme.new("light",
+    [0x047857, 0xB45309, 0xBE123C, 0x6D28D9, 0x0369A1, 0x0E7490, 0xBE185D],
+    [0xA16207, 0x0F172A, 0x475569, 0xCBD5E1], [0x059669, 0xCA8A04, 0xDC2626], [0xBE123C, 0xFFFFFF]),
+]

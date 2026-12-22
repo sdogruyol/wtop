@@ -86,6 +86,21 @@ test "the processor's temperature and power show where they are known" do
   assert !cold.includes?(" W ")
 end
 
+test "a theme changes the colours and nothing else" do
+  state = State.new(machine(4, 1, true), "CPU")
+  first = frame(state, 120, 29)
+  seen = [first.join]
+  KeyEvent.parse_all("TTTTT").each do |key|
+    state.press(key)
+    lines = frame(state, 120, 29)
+    28.times { |i| assert_eq Ansi.strip(first[i]), Ansi.strip(lines[i]) }
+    assert !seen.includes?(lines.join)
+    seen << lines.join
+  end
+  KeyEvent.parse_all("T").each { |key| state.press(key) }
+  assert_eq first[0], frame(state, 120, 29)[0]
+end
+
 test "a narrow terminal keeps the memory, on the first line" do
   assert text(120, 30).includes?("─ memory ")
   assert !text(80, 24).includes?("─ memory ")

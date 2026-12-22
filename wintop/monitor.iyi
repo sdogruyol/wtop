@@ -7,6 +7,7 @@ import std/traits
 import wintop/counters::{GpuInfo}
 import wintop/sampling::{Snapshot, ProcessRow}
 import wintop/sockets::{Socket}
+import wintop/themes::{THEMES}
 import wintop/winapi::{ProcessDetails}
 import itui/src/tui::{KeyEvent, KeyKind}
 
@@ -98,6 +99,8 @@ pub class State
   getter editing : Bool
   getter helping : Bool
   getter detailing : Bool
+  # Which of the themes is in use.
+  getter theme : Int32
   getter cursor : Int32
   # The first line the table shows.
   getter offset : Int32
@@ -131,6 +134,7 @@ pub class State
     @editing = false
     @helping = false
     @detailing = false
+    @theme = 0
     @cursor = 0
     @offset = 0
     @doomed = [] of ProcessRow
@@ -343,7 +347,7 @@ pub class State
 
   # The choices worth keeping between runs, a line each.
   def settings : String
-    "sort=#{SORT_NAMES[@sort.value]}\nascending=#{@ascending}\nview=#{GROUP_NAMES[@grouping.value]}\ninterval=#{interval}\n"
+    "sort=#{SORT_NAMES[@sort.value]}\nascending=#{@ascending}\nview=#{GROUP_NAMES[@grouping.value]}\ninterval=#{interval}\ntheme=#{THEMES[@theme].name}\n"
   end
 
   # Takes what `settings` wrote. A line that says nothing known is skipped.
@@ -363,6 +367,9 @@ pub class State
         number = value.to_i?
         found = number.is_a?(Int32) ? INTERVALS.index(number) : nil
         @interval = found if found.is_a?(Int32)
+      when "theme"
+        found = THEMES.map { |theme| theme.name }.index(value)
+        @theme = found if found.is_a?(Int32)
       when "ascending"
         @ascending = value == "true"
       end
@@ -417,6 +424,7 @@ pub class State
     when "e"      then group_by(Grouping::Tree)
     when "f", "/" then @editing = true
     when "x"      then ask
+    when "T"      then dress
     when "?"      then @helping = true
     when "b"      then busiest
     when "<"      then shift(false)
@@ -511,6 +519,11 @@ pub class State
     line = current
     @doomed = line.members if line.is_a?(Line)
     nil
+  end
+
+  private def dress : Nil
+    @theme = (@theme + 1) % THEMES.size
+    @notice = "Theme: #{THEMES[@theme].name}, #{@theme + 1} of #{THEMES.size}"
   end
 
   private def shift(up : Bool) : Nil

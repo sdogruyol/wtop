@@ -10,6 +10,7 @@ import wintop/counters::{GpuInfo}
 import wintop/drawing::*
 import wintop/monitor::{Grouping, Heading, Line, Place, State, SortKey}
 import wintop/sampling::{DiskRow, ProcessRow, Snapshot}
+import wintop/themes::{THEMES}
 import wintop/width::{cut, fit, plain, right, width_of}
 import itui/src/tui::{Color, HelpBar, KeyBinding}
 
@@ -42,6 +43,7 @@ KEYS = [
   {"[  ]", "go back and forward in time"},
   {"b", "go back to the busiest moment"},
   {"+ -", "sample less or more often"},
+  {"T", "another theme"},
   {"Esc", "leave details, filter, the past"},
   {"q  Ctrl-C", "quit"},
 ]
@@ -49,6 +51,7 @@ KEYS = [
 # The frame for a terminal of *columns* by *rows*: that many lines, each
 # that wide.
 pub def frame(state : State, columns : Int32, rows : Int32) : Array(String)
+  Palette.use(THEMES[state.theme])
   if columns < MIN_COLUMNS || rows < MIN_ROWS
     lines = [fit("wintop needs #{MIN_COLUMNS}x#{MIN_ROWS}, this is #{columns}x#{rows}", columns)]
     (rows - 1).times { lines << " " * columns }
@@ -338,7 +341,7 @@ def process_panel(state : State, width : Int32, height : Int32, left : Int32, to
   index = state.offset
   while index < state.lines.size && index < state.offset + state.page
     line = process_line(state, state.lines[index], columns)
-    lines << (index == state.cursor ? highlight(line, Palette.processes) : line)
+    lines << (index == state.cursor ? Palette.chosen(line) : line)
     index += 1
   end
   place = state.lines.empty? ? 0 : state.cursor + 1

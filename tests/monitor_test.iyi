@@ -302,14 +302,14 @@ end
 
 test "settings come back, and nonsense in them is skipped" do
   s = state
-  type(s, "mrg+")
+  type(s, "mrg+T")
   kept = s.settings
   other = state
   other.restore(kept)
   assert_eq kept, other.settings
-  assert_eq "sort=memory\nascending=true\nview=program\ninterval=2000\n", kept
-  other.restore("sort=beauty\ninterval=7\nview\n=\n\nview=tree")
-  assert_eq "sort=memory\nascending=true\nview=tree\ninterval=2000\n", other.settings
+  assert_eq "sort=memory\nascending=true\nview=program\ninterval=2000\ntheme=nord\n", kept
+  other.restore("sort=beauty\ntheme=ugly\ninterval=7\nview\n=\n\nview=tree")
+  assert_eq "sort=memory\nascending=true\nview=tree\ninterval=2000\ntheme=nord\n", other.settings
 end
 
 def ended(state : State) : Array(UInt64)

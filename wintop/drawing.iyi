@@ -5,62 +5,70 @@ module wintop/drawing
 import std/int
 import std/float
 import std/text
+import wintop/themes::{THEMES, Theme}
 import wintop/width::{cut, fit, width_of}
 import itui/src/tui::{Ansi, Color, Terminal}
 
-# wintop's colours.
+# The colours of the theme in use.
 pub struct Palette
+  @@theme : Theme = THEMES[0]
+
+  def self.use(theme : Theme) : Nil
+    @@theme = theme
+    nil
+  end
+
   def self.cpu : Color
-    Color.hex("#10B981")
+    @@theme.cpu
   end
 
   def self.memory : Color
-    Color.hex("#F59E0B")
+    @@theme.memory
   end
 
   def self.processes : Color
-    Color.hex("#E11D48")
+    @@theme.processes
   end
 
   def self.gpu : Color
-    Color.hex("#A78BFA")
+    @@theme.gpu
   end
 
   def self.disks : Color
-    Color.hex("#38BDF8")
+    @@theme.disks
   end
 
   def self.network : Color
-    Color.hex("#22D3EE")
+    @@theme.network
   end
 
   def self.sent : Color
-    Color.hex("#F472B6")
+    @@theme.sent
   end
 
   def self.warning : Color
-    Color.hex("#FACC15")
+    @@theme.warning
   end
 
   def self.text : Color
-    Color.hex("#F8FAFC")
+    @@theme.text
   end
 
   def self.dim : Color
-    Color.hex("#94A3B8")
+    @@theme.dim
   end
 
   def self.empty : Color
-    Color.hex("#334155")
+    @@theme.empty
   end
 
-  # Green at 0, yellow at half, red at 100.
+  # From the theme's low at 0 through its middle to its high at 100.
   def self.load(percent : Float64) : Color
     p = percent < 0.0 ? 0.0 : (percent > 100.0 ? 100.0 : percent)
     if p < 50.0
-      blend(16, 185, 129, 250, 204, 21, p / 50.0)
+      blend(@@theme.low, @@theme.middle, p / 50.0)
     else
-      blend(250, 204, 21, 239, 68, 68, (p - 50.0) / 50.0)
+      blend(@@theme.middle, @@theme.high, (p - 50.0) / 50.0)
     end
   end
 
@@ -69,8 +77,14 @@ pub struct Palette
     degrees < 60 ? dim : load(50.0 + (degrees - 60).to_f64 * 50.0 / 35.0)
   end
 
-  private def self.blend(r0 : Int32, g0 : Int32, b0 : Int32, r1 : Int32, g1 : Int32, b1 : Int32, t : Float64) : Color
-    Color.rgb(step(r0, r1, t), step(g0, g1, t), step(b0, b1, t))
+  # *text* on the line under the cursor, in one colour: those it had were
+  # chosen for another background.
+  def self.chosen(text : String) : String
+    Ansi.wrap(Ansi.strip(text), ["1", @@theme.chosen_text.fg_sgr, @@theme.chosen.bg_sgr])
+  end
+
+  private def self.blend(from : {Int32, Int32, Int32}, to : {Int32, Int32, Int32}, t : Float64) : Color
+    Color.rgb(step(from[0], to[0], t), step(from[1], to[1], t), step(from[2], to[2], t))
   end
 
   private def self.step(from : Int32, to : Int32, t : Float64) : Int32
@@ -84,11 +98,6 @@ pub def paint(text : String, color : Color, bold : Bool = false) : String
   codes << "1" if bold
   codes << color.fg_sgr
   Ansi.wrap(text, codes)
-end
-
-# *text*, coloured or not, on *back*.
-pub def highlight(text : String, back : Color) : String
-  Ansi.wrap(text, ["1", Palette.text.fg_sgr, back.bg_sgr])
 end
 
 # *left* and *right* at the two ends of *width* columns.
