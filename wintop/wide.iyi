@@ -1,0 +1,58 @@
+# The UTF-16 Windows speaks, both ways.
+
+@[Unsafe("reads and writes the zero-ended UTF-16 that Windows calls take")]
+module wintop/wide
+
+import std/int
+
+# *text*, which is ASCII, as a zero-ended wide string.
+pub def wide(text : String) : Pointer(UInt16)
+  units = Pointer(UInt16).malloc((text.bytesize + 1).to_u64)
+  text.bytesize.times { |i| units[i] = text.byte_at(i).to_u16 }
+  units[text.bytesize] = 0_u16
+  units
+end
+
+# *count* units as UTF-8; half a surrogate pair is U+FFFD.
+pub def narrow(units : Pointer(UInt16), count : Int32) : String
+  bytes = Array(UInt8).new(count)
+  i = 0
+  while i < count
+    code = units[i].to_i32
+    i += 1
+    if code >= 0xD800 && code <= 0xDFFF
+      low = i < count ? units[i].to_i32 : 0
+      if code <= 0xDBFF && low >= 0xDC00 && low <= 0xDFFF
+        code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
+        i += 1
+      else
+        code = 0xFFFD
+      end
+    end
+    put_utf8(bytes, code)
+  end
+  String.new(bytes)
+end
+
+# As many units as come before a zero, *limit* at most.
+pub def narrow_until_zero(units : Pointer(UInt16), limit : Int32) : String
+  count = 0
+  while count < limit && units[count] != 0_u16
+    count += 1
+  end
+  narrow(units, count)
+end
+
+def put_utf8(bytes : Array(UInt8), code : Int32) : Nil
+  if code < 0x80
+    bytes << code.to_u8
+  elsif code < 0x800
+    bytes << (0xC0 | (code >> 6)).to_u8 << (0x80 | (code & 0x3F)).to_u8
+  elsif code < 0x10000
+    bytes << (0xE0 | (code >> 12)).to_u8 << (0x80 | ((code >> 6) & 0x3F)).to_u8 << (0x80 | (code & 0x3F)).to_u8
+  else
+    bytes << (0xF0 | (code >> 18)).to_u8 << (0x80 | ((code >> 12) & 0x3F)).to_u8
+    bytes << (0x80 | ((code >> 6) & 0x3F)).to_u8 << (0x80 | (code & 0x3F)).to_u8
+  end
+  nil
+end

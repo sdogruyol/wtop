@@ -1,0 +1,122 @@
+# The disks and the network: totals since boot, as Windows counts them.
+
+@[Unsafe("reads disk and network counters through kernel32 and iphlpapi")]
+module wintop/devices
+
+import std/int
+import wintop/wide::{narrow_until_zero, wide}
+
+lib ::LibWintopDisk
+  fun GetLogicalDrives : UInt32
+  fun GetDriveTypeW(root : UInt16*) : UInt32
+  fun GetDiskFreeSpaceExW(root : UInt16*, available : UInt64*, total : UInt64*, free : UInt64*) : Int32
+  fun CreateFileW(name : UInt16*, access : Int32, share : Int32, security : Void*,
+                  disposition : Int32, flags : Int32, template : Void*) : Void*
+  fun DeviceIoControl(handle : Void*, code : Int32, in_buffer : Void*, in_size : Int32,
+                      out_buffer : Void*, out_size : Int32, returned : Int32*, overlapped : Void*) : Int32
+  fun CloseHandle(handle : Void*) : Int32
+end
+
+@[Link("iphlpapi")]
+lib ::LibWintopNetwork
+  fun GetIfTable2(table : Void**) : UInt32
+  fun FreeMibTable(table : Void*) : Void
+end
+
+# A fixed drive. The transfers and times are totals since boot, zero when
+# the drive does not count them; the times are in 100 ns units.
+pub struct DiskTotals
+  getter letter : String
+  getter total : UInt64
+  getter free : UInt64
+  getter read : UInt64
+  getter written : UInt64
+  getter idle : UInt64
+  getter asked : UInt64
+
+  def initialize(@letter : String, @total : UInt64, @free : UInt64, @read : UInt64, @written : UInt64,
+                 @idle : UInt64, @asked : UInt64)
+  end
+end
+
+# A network adapter that is up, and its bytes since it came up.
+pub struct AdapterTotals
+  getter id : UInt64
+  getter name : String
+  getter received : UInt64
+  getter sent : UInt64
+
+  def initialize(@id : UInt64, @name : String, @received : UInt64, @sent : UInt64)
+  end
+end
+
+DRIVE_FIXED            =                  3_u32
+IOCTL_DISK_PERFORMANCE =                0x70020
+SHARE_ALL              =                      7
+OPEN_EXISTING          =                      3
+INVALID_HANDLE         = 0xFFFFFFFFFFFFFFFF_u64
+
+# MIB_IF_ROW2, its size and where the fields read here lie in it.
+ROW_SIZE     = 1352
+ROW_ALIAS    =   28
+ROW_FLAGS    = 1152
+ROW_STATUS   = 1156
+ROW_RECEIVED = 1208
+ROW_SENT     = 1280
+
+pub def disks : Array(DiskTotals)
+  list = [] of DiskTotals
+  mask = LibWintopDisk.GetLogicalDrives
+  26.times do |i|
+    next if (mask >> i) & 1_u32 == 0_u32
+    letter = String.new([(65 + i).to_u8])
+    root = wide(letter + ":\\")
+    next if LibWintopDisk.GetDriveTypeW(root) != DRIVE_FIXED
+    available = 0_u64
+    total = 0_u64
+    free = 0_u64
+    # A locked BitLocker drive is there and has no size.
+    next if LibWintopDisk.GetDiskFreeSpaceExW(root, pointerof(available), pointerof(total), pointerof(free)) == 0
+    counts = performance(letter)
+    list << DiskTotals.new(letter, total, free, counts[0], counts[1], counts[2], counts[3])
+  end
+  list
+end
+
+# Bytes read and written, the time idle and the time of asking. Opened with
+# no access at all, which is enough to ask and needs no administrator.
+def performance(letter : String) : {UInt64, UInt64, UInt64, UInt64}
+  handle = LibWintopDisk.CreateFileW(wide("\\\\.\\" + letter + ":"), 0, SHARE_ALL, Pointer(Void).new(0_u64),
+    OPEN_EXISTING, 0, Pointer(Void).new(0_u64))
+  return {0_u64, 0_u64, 0_u64, 0_u64} if handle.address == INVALID_HANDLE
+  defer LibWintopDisk.CloseHandle(handle)
+  answer = Pointer(UInt64).malloc(11_u64)
+  returned = 0
+  done = LibWintopDisk.DeviceIoControl(handle, IOCTL_DISK_PERFORMANCE, Pointer(Void).new(0_u64), 0,
+    answer.as(Void*), 88, pointerof(returned), Pointer(Void).new(0_u64))
+  return {0_u64, 0_u64, 0_u64, 0_u64} if done == 0
+  {answer[0], answer[1], answer[4], answer[7]}
+end
+
+# The adapters that are hardware and up. A tunnel's traffic passes through
+# one of them and would be counted twice.
+pub def adapters : Array(AdapterTotals)
+  list = [] of AdapterTotals
+  table = Pointer(Void).new(0_u64)
+  return list if LibWintopNetwork.GetIfTable2(pointerof(table)) != 0_u32
+  defer LibWintopNetwork.FreeMibTable(table)
+  bytes = table.as(UInt8*)
+  count = bytes.as(Pointer(UInt32)).value.to_i32
+  count.times do |i|
+    row = bytes + 8 + i * ROW_SIZE
+    next if row[ROW_FLAGS] & 1_u8 == 0_u8
+    next if (row + ROW_STATUS).as(Pointer(UInt32)).value != 1_u32
+    list << AdapterTotals.new(
+      row.as(Pointer(UInt64)).value,
+      narrow_until_zero((row + ROW_ALIAS).as(Pointer(UInt16)), 256),
+      (row + ROW_RECEIVED).as(Pointer(UInt64)).value,
+      (row + ROW_SENT).as(Pointer(UInt64)).value
+    )
+  end
+  list
+end

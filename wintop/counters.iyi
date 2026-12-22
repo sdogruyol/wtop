@@ -1,0 +1,247 @@
+# What only the performance counters and the graphics driver know: how busy
+# the GPU is, and for whom, and how fast the processor runs.
+
+@[Unsafe("reads performance counters through pdh and NVIDIA's nvml.dll")]
+module wintop/counters
+
+import std/int
+import std/float
+import wintop/wide::{narrow, narrow_until_zero, wide}
+
+@[Link("pdh")]
+lib ::LibWintopPdh
+  fun PdhOpenQueryW(source : UInt16*, user : UInt64, query : Void**) : UInt32
+  fun PdhAddEnglishCounterW(query : Void*, path : UInt16*, user : UInt64, counter : Void**) : UInt32
+  fun PdhCollectQueryData(query : Void*) : UInt32
+  fun PdhGetFormattedCounterArrayW(counter : Void*, format : UInt32, size : UInt32*, count : UInt32*, items : Void*) : UInt32
+end
+
+lib ::LibWintopLoader
+  fun LoadLibraryExW(name : UInt16*, file : Void*, flags : UInt32) : Void*
+  fun GetProcAddress(library : Void*, name : UInt8*) : Void*
+end
+
+@[Link("advapi32")]
+lib ::LibWintopVideo
+  fun RegGetValueW(key : Void*, subkey : UInt16*, value : UInt16*, flags : UInt32,
+                   type : UInt32*, data : Void*, size : UInt32*) : Int32
+end
+
+# The busiest graphics adapter. *load* is its busiest engine, as Task Manager
+# counts it; *temperature* and *watts* are zero where the driver is silent.
+pub struct GpuInfo
+  getter name : String
+  getter load : Float64
+  getter memory_used : UInt64
+  getter memory_total : UInt64
+  getter temperature : Int32
+  getter watts : Int32
+
+  def initialize(@name : String, @load : Float64, @memory_used : UInt64, @memory_total : UInt64,
+                 @temperature : Int32, @watts : Int32)
+  end
+end
+
+# A Proc is a function and its closure: with a null closure, calling one is
+# a plain C call.
+def c_function(type : T.class, address : Pointer(Void)) : T forall T
+  pair = {address, Pointer(Void).new(0_u64)}
+  pointerof(pair).as(Pointer(T)).value
+end
+
+# One counter instance: its name and its value.
+struct Reading
+  getter name : String
+  getter value : Float64
+
+  def initialize(@name : String, @value : Float64)
+  end
+end
+
+FORMAT_DOUBLE   =             0x8200_u32 # PDH_FMT_DOUBLE, not capped at 100
+MORE_DATA       =         0x800007D2_u32
+ITEM_SIZE       =                     24
+SEARCH_SYSTEM32 =              0x800_u32
+MACHINE         = 0xFFFFFFFF80000002_u64
+ANY_TYPE        =             0xFFFF_u32
+DISPLAY_CLASS   = "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\000"
+
+# The counters asked for, and NVIDIA's driver where there is one.
+pub class CounterSet
+  @query : Pointer(Void)
+  @engines : Pointer(Void)
+  @memory : Pointer(Void)
+  @clock : Pointer(Void)
+  @items : Pointer(UInt8)
+  @capacity : UInt32
+  @name : String
+  @total : UInt64
+  # nvml's device and its two questions; null without an NVIDIA driver.
+  @device : Pointer(Void)
+  @ask_temperature : Pointer(Void)
+  @ask_power : Pointer(Void)
+  # Each process's share of the GPU, 0 to 100, as of the last reading.
+  getter loads : Hash(UInt64, Float64)
+  # The processor's speed as a percentage of its rated one, 0 if unknown.
+  getter speed : Float64
+  getter gpu : GpuInfo?
+
+  def initialize
+    none = Pointer(Void).new(0_u64)
+    @query = none
+    @engines = none
+    @memory = none
+    @clock = none
+    @device = none
+    @ask_temperature = none
+    @ask_power = none
+    @capacity = 1_u32 << 16
+    @items = Pointer(UInt8).malloc(@capacity.to_u64)
+    @name = ""
+    @total = 0_u64
+    @loads = Hash(UInt64, Float64).new
+    @speed = 0.0
+    @gpu = nil
+    query = none
+    if LibWintopPdh.PdhOpenQueryW(Pointer(UInt16).new(0_u64), 0_u64, pointerof(query)) == 0_u32
+      @query = query
+      @engines = counter("\\GPU Engine(*)\\Utilization Percentage")
+      @memory = counter("\\GPU Adapter Memory(*)\\Dedicated Usage")
+      @clock = counter("\\Processor Information(_Total)\\% Processor Performance")
+    end
+    find_adapter
+    find_nvml
+  end
+
+  # Takes a reading. A counter that is a rate needs two before it answers.
+  def read : Nil
+    return if @query.address == 0_u64
+    return if LibWintopPdh.PdhCollectQueryData(@query) != 0_u32
+    speeds = values(@clock)
+    @speed = speeds.empty? ? 0.0 : speeds[0].value
+
+    loads = Hash(UInt64, Float64).new
+    engines = Hash(String, Float64).new
+    values(@engines).each do |reading|
+      next if reading.value <= 0.0
+      pid = pid_of(reading.name)
+      # What follows the pid names the adapter and the engine.
+      at = reading.name.byte_index("_luid_")
+      next unless at.is_a?(Int32)
+      engine = reading.name[at, reading.name.bytesize - at]
+      engines[engine] = (engines[engine]? || 0.0) + reading.value
+      loads[pid] = reading.value if reading.value > (loads[pid]? || 0.0)
+    end
+    @loads = loads
+
+    busiest = 0.0
+    engines.each { |_, load| busiest = load if load > busiest }
+    used = 0.0
+    values(@memory).each { |reading| used = reading.value if reading.value > used }
+    if @name.empty?
+      @gpu = nil
+    else
+      @gpu = GpuInfo.new(@name, busiest > 100.0 ? 100.0 : busiest, used.to_u64, @total,
+        ask(@ask_temperature, true), ask(@ask_power, false) // 1000)
+    end
+    nil
+  end
+
+  private def counter(path : String) : Pointer(Void)
+    made = Pointer(Void).new(0_u64)
+    status = LibWintopPdh.PdhAddEnglishCounterW(@query, wide(path), 0_u64, pointerof(made))
+    status == 0_u32 ? made : Pointer(Void).new(0_u64)
+  end
+
+  private def values(counter : Pointer(Void)) : Array(Reading)
+    list = [] of Reading
+    return list if counter.address == 0_u64
+    size = @capacity
+    count = 0_u32
+    status = LibWintopPdh.PdhGetFormattedCounterArrayW(counter, FORMAT_DOUBLE, pointerof(size), pointerof(count), @items.as(Void*))
+    if status == MORE_DATA
+      @capacity = size + (1_u32 << 14)
+      @items = Pointer(UInt8).malloc(@capacity.to_u64)
+      size = @capacity
+      status = LibWintopPdh.PdhGetFormattedCounterArrayW(counter, FORMAT_DOUBLE, pointerof(size), pointerof(count), @items.as(Void*))
+    end
+    return list if status != 0_u32
+    count.to_i32.times do |i|
+      item = @items + i * ITEM_SIZE
+      # 0 and 1 are valid data; an instance that just came has none yet.
+      next if (item + 8).as(Pointer(UInt32)).value > 1_u32
+      value = (item + 16).as(Pointer(Float64)).value
+      # Most engines are idle, and their names are not needed.
+      next if value == 0.0
+      name = Pointer(UInt16).new(item.as(Pointer(UInt64)).value)
+      list << Reading.new(narrow_until_zero(name, 256), value)
+    end
+    list
+  end
+
+  # "pid_1234_luid_..." is 1234.
+  private def pid_of(name : String) : UInt64
+    pid = 0_u64
+    i = 4
+    while i < name.bytesize
+      byte = name.byte_at(i)
+      break if byte < 48_u8 || byte > 57_u8
+      pid = pid * 10_u64 + (byte - 48_u8).to_u64
+      i += 1
+    end
+    pid
+  end
+
+  # The adapter with the most memory of its own, from the display class.
+  private def find_adapter : Nil
+    10.times do |i|
+      key = wide(DISPLAY_CLASS + i.to_s)
+      data = Pointer(UInt16).malloc(256_u64)
+      size = 512_u32
+      type = 0_u32
+      next if registry(key, "DriverDesc", data.as(Void*), pointerof(size)) != 0
+      name = narrow(data, (size // 2_u32).to_i32 - 1)
+      memory = 0_u64
+      size = 8_u32
+      memory = 0_u64 if registry(key, "HardwareInformation.qwMemorySize", pointerof(memory).as(Void*), pointerof(size)) != 0
+      if @name.empty? || memory > @total
+        @name = name
+        @total = memory
+      end
+    end
+    nil
+  end
+
+  private def registry(key : Pointer(UInt16), value : String, data : Pointer(Void), size : Pointer(UInt32)) : Int32
+    LibWintopVideo.RegGetValueW(Pointer(Void).new(MACHINE), key, wide(value), ANY_TYPE, Pointer(UInt32).new(0_u64), data, size)
+  end
+
+  # NVIDIA's driver puts nvml.dll in System32, and it is taken from nowhere
+  # else.
+  private def find_nvml : Nil
+    library = LibWintopLoader.LoadLibraryExW(wide("nvml.dll"), Pointer(Void).new(0_u64), SEARCH_SYSTEM32)
+    return if library.address == 0_u64
+    start = LibWintopLoader.GetProcAddress(library, "nvmlInit_v2".to_unsafe)
+    first = LibWintopLoader.GetProcAddress(library, "nvmlDeviceGetHandleByIndex_v2".to_unsafe)
+    return if start.address == 0_u64 || first.address == 0_u64
+    return if c_function(Proc(Int32), start).call != 0
+    device = Pointer(Void).new(0_u64)
+    return if c_function(Proc(UInt32, Pointer(Pointer(Void)), Int32), first).call(0_u32, pointerof(device)) != 0
+    @device = device
+    @ask_temperature = LibWintopLoader.GetProcAddress(library, "nvmlDeviceGetTemperature".to_unsafe)
+    @ask_power = LibWintopLoader.GetProcAddress(library, "nvmlDeviceGetPowerUsage".to_unsafe)
+    nil
+  end
+
+  private def ask(question : Pointer(Void), sensor : Bool) : Int32
+    return 0 if @device.address == 0_u64 || question.address == 0_u64
+    answer = 0_u32
+    status = if sensor
+               # Sensor 0 is the die.
+               c_function(Proc(Pointer(Void), UInt32, Pointer(UInt32), Int32), question).call(@device, 0_u32, pointerof(answer))
+             else
+               c_function(Proc(Pointer(Void), Pointer(UInt32), Int32), question).call(@device, pointerof(answer))
+             end
+    status == 0 ? answer.to_i32 : 0
+  end
+end
