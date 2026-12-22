@@ -1,0 +1,17 @@
+# Keeps the heap at what wtop needs. By itself the collector waits for 4 MB
+# of garbage, ten times what wtop holds, and has a thread for every core.
+
+module wtop/heap
+
+import std/gc::{GC}
+
+# Less than a megabyte is marked, which one thread does in a third of a
+# millisecond. To be called before anything is allocated.
+pub def mark_alone : Nil
+  IyiMark.workers = 0_u64
+end
+
+# Hands back the garbage of a sample.
+pub def tidy : Nil
+  GC.collect
+end

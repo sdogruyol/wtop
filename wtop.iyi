@@ -10,6 +10,7 @@ import wtop/drawing::{Screen}
 import wtop/sampling::{Sampler, Snapshot, ProcessRow}
 import wtop/sockets::{sockets}
 import wtop/winapi::{NativeError, EndError, end_process, process_details, shift_priority}
+import wtop/heap::{mark_alone, tidy}
 import wtop/monitor::{State}
 import wtop/settings::{load_settings, save_settings}
 import wtop/view::{frame}
@@ -162,6 +163,7 @@ def watch(sampler : Sampler, state : State) : Nil
       end
       if now_ms >= due
         refresh(sampler, state)
+        tidy
         stale = true
         due = now_ms + state.interval
       end
@@ -198,6 +200,7 @@ def print_once(size : String) : Nil
   end
 end
 
+mark_alone
 args = Program.args
 if args.empty?
   run

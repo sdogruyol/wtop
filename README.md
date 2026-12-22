@@ -178,6 +178,7 @@ iyi test
 | `wtop/width.iyi` | how many columns a text takes |
 | `wtop/themes.iyi` | the colours |
 | `wtop/settings.iyi` | what is kept between runs |
+| `wtop/heap.iyi` | when garbage is collected |
 | `wtop/winapi.iyi`, `devices.iyi`, `counters.iyi`, `adapters.iyi`, `coretemp.iyi`, `sockets.iyi`, `wide.iyi` | the Windows calls, and the only `@[Unsafe]` modules |
 
 </details>
