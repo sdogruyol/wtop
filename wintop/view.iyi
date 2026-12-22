@@ -1,0 +1,216 @@
+# The frame: the processor above, memory and processes below, the keys last.
+module wintop/view
+
+import std/int
+import std/float
+import std/format::{sprintf}
+import std/text
+import wintop/drawing::*
+import wintop/sampling::{ProcessRow}
+import wintop/monitor::{State, SortKey}
+import itui/src/tui::{HelpBar, KeyBinding, Style, Table, TableColumn, Ansi}
+
+pub MIN_COLUMNS = 60
+pub MIN_ROWS    = 16
+
+# The frame for a terminal of *columns* by *rows*: that many lines, each
+# that wide.
+pub def frame(state : State, columns : Int32, rows : Int32) : Array(String)
+  if columns < MIN_COLUMNS || rows < MIN_ROWS
+    lines = [fit("wintop needs #{MIN_COLUMNS}x#{MIN_ROWS}, this is #{columns}x#{rows}", columns)]
+    (rows - 1).times { lines << " " * columns }
+    return lines
+  end
+
+  top = rows * 35 // 100
+  top = 7 if top < 7
+  bottom = rows - top - 1
+  side = columns * 30 // 100
+  side = 26 if side < 26
+  side = 44 if side > 44
+
+  lines = cpu_panel(state, columns, top)
+  memory = memory_panel(state, side, bottom)
+  # The border, the table's header and its rule come before the first row.
+  state.table_at(top + 4, bottom - 4)
+  processes = process_panel(state, columns - side, bottom)
+  bottom.times { |i| lines << memory[i] + processes[i] }
+  lines << footer(state, columns)
+  lines
+end
+
+def percent(value : Float64) : String
+  sprintf("%.1f", value)
+end
+
+# Bytes in the unit that reads best, one decimal from a GiB up.
+pub def size_text(bytes : UInt64) : String
+  if bytes >= 1_u64 << 30
+    sprintf("%.1f GiB", bytes.to_f64 / 1073741824.0)
+  elsif bytes >= 1_u64 << 20
+    "#{bytes >> 20} MiB"
+  else
+    "#{bytes >> 10} KiB"
+  end
+end
+
+pub def uptime_text(seconds : UInt64) : String
+  days = seconds // 86400_u64
+  clock = sprintf("%02d:%02d:%02d", (seconds // 3600_u64 % 24_u64).to_i32, (seconds // 60_u64 % 60_u64).to_i32, (seconds % 60_u64).to_i32)
+  days > 0_u64 ? "#{days}d #{clock}" : clock
+end
+
+def cpu_panel(state : State, width : Int32, height : Int32) : Array(String)
+  snapshot = state.snapshot
+  inner = width - 2
+  tall = height - 2
+  cores = core_lines(snapshot.cores, tall, inner // 2)
+  side = cores.empty? ? 0 : Ansi.visible_width(cores[0]) + 1
+  # The first row is the total; the graph has the rest.
+  plot = graph(state.cpu_history, inner - side, tall - 1)
+
+  total = paint("total ", Palette.dim) + paint("#{percent(snapshot.cpu)}%", Palette.load(snapshot.cpu), true)
+  lines = [] of String
+  tall.times do |i|
+    left = i == 0 ? spread(total, "", inner - side) : plot[i - 1]
+    lines << left + (side == 0 ? "" : " " + cores[i])
+  end
+  note = "up #{uptime_text(snapshot.uptime)} ─ #{state.interval} ms"
+  panel(state.cpu_name.strip, note, lines, width, height, Palette.cpu)
+end
+
+# The processors in as many columns as they need, each with the widest meter
+# that lets all of them into *room*. Those that still do not fit are left out.
+def core_lines(cores : Array(Float64), tall : Int32, room : Int32) : Array(String)
+  lines = [] of String
+  return lines if cores.empty? || tall <= 0
+  columns = (cores.size + tall - 1) // tall
+  bar = room // columns - 11
+  bar = 10 if bar > 10
+  bar = 0 if bar < 3
+  cell = bar == 0 ? 10 : bar + 11
+  columns = room // cell if columns * cell > room
+  tall.times do |row|
+    lines << String.build do |io|
+      columns.times do |column|
+        index = column * tall + row
+        if index < cores.size
+          load = cores[index]
+          io << paint(fit("C#{index}", 4), Palette.dim)
+          io << meter(load, bar) << " " if bar > 0
+          io << paint(Ansi.pad_visible("#{load.round.to_i}%", 4, :right), Palette.load(load)) << "  "
+        else
+          io << " " * cell
+        end
+      end
+    end
+  end
+  lines
+end
+
+def memory_panel(state : State, width : Int32, height : Int32) : Array(String)
+  memory = state.snapshot.memory
+  inner = width - 2
+  used = part(memory.used, memory.total)
+  commit = part(memory.commit, memory.commit_limit)
+
+  lines = [] of String
+  lines << spread(paint("used", Palette.dim), paint(size_text(memory.used), Palette.text), inner)
+  lines << gauge(used, inner)
+  lines << spread(paint("available", Palette.dim), size_text(memory.available), inner)
+  lines << spread(paint("cached", Palette.dim), size_text(memory.cached), inner)
+  committed = "#{size_text(memory.commit)} / #{size_text(memory.commit_limit)}"
+  # A narrow panel has no room for the limit; the gauge below still shows it.
+  committed = size_text(memory.commit) if committed.size + 7 > inner
+  lines << spread(paint("commit", Palette.dim), committed, inner)
+  lines << gauge(commit, inner)
+  graph(state.memory_history, inner, height - 2 - lines.size).each { |row| lines << row }
+  panel("memory", size_text(memory.total), lines, width, height, Palette.memory)
+end
+
+def part(some : UInt64, all : UInt64) : Float64
+  all == 0_u64 ? 0.0 : some.to_f64 * 100.0 / all.to_f64
+end
+
+def gauge(load : Float64, width : Int32) : String
+  meter(load, width - 5) + paint(Ansi.pad_visible("#{load.round.to_i}%", 5, :right), Palette.load(load))
+end
+
+def process_panel(state : State, width : Int32, height : Int32) : Array(String)
+  inner = width - 2
+  # The table puts two columns before a row and one between two cells.
+  name = inner - 2 - 4 - 7 - 7 - 10 - 6
+  columns = [
+    TableColumn.new(heading(state, "PID", SortKey::Pid), 7, :right),
+    TableColumn.new(heading(state, "Name", SortKey::Name), name),
+    TableColumn.new(heading(state, "Thr", SortKey::Threads), 7, :right),
+    TableColumn.new(heading(state, "Memory", SortKey::Memory), 10, :right),
+    TableColumn.new(heading(state, "CPU%", SortKey::Cpu), 6, :right),
+  ]
+  cells = [] of Array(String)
+  last = state.offset + state.page
+  last = state.rows.size if last > state.rows.size
+  index = state.offset
+  while index < last
+    cells << process_cells(state.rows[index])
+    index += 1
+  end
+  table = Table.new(
+    columns, cells, state.cursor - state.offset,
+    Style.new_style.bold.foreground(Palette.dim),
+    Style.new_style.bold.foreground(Palette.text).background(Palette.processes),
+    Style.new_style.foreground(Palette.text),
+    " "
+  )
+  lines = table.render(true, state.page).split('\n')
+
+  title = "processes"
+  if state.editing
+    title = "filter: #{state.filter}▏"
+  elsif !state.filter.empty?
+    title = "processes ─ filter: #{state.filter}"
+  end
+  place = state.rows.empty? ? 0 : state.cursor + 1
+  panel(title, "#{place}/#{state.rows.size}", lines, width, height, Palette.processes)
+end
+
+def heading(state : State, title : String, key : SortKey) : String
+  return title if state.sort != key
+  title + (state.ascending ? "▲" : "▼")
+end
+
+def process_cells(row : ProcessRow) : Array(String)
+  [row.pid.to_s, plain(row.name), row.threads.to_s, size_text(row.memory), percent(row.cpu)]
+end
+
+# A name without control characters, which would move the cursor.
+def plain(name : String) : String
+  String.build do |io|
+    name.each_char { |char| io << (char < ' ' || char == '\u{7F}' ? '?' : char) }
+  end
+end
+
+# The keys, as many as fit.
+def footer(state : State, width : Int32) : String
+  bindings = if state.editing
+               [
+                 KeyBinding.on("enter", "enter", "keep"),
+                 KeyBinding.on("esc", "esc", "clear"),
+               ]
+             else
+               [
+                 KeyBinding.on("q", "q", "quit"),
+                 KeyBinding.on("up", "↑↓", "select"),
+                 KeyBinding.on("left", "←→", "sort"),
+                 KeyBinding.on("r", "r", "reverse"),
+                 KeyBinding.on("f", "f", "filter"),
+                 KeyBinding.on("+", "+-", "interval"),
+               ]
+             end
+  while bindings.size > 1
+    line = " " + HelpBar.new(bindings).render
+    return fit(line, width) if Ansi.visible_width(line) <= width
+    bindings = bindings[0, bindings.size - 1]
+  end
+  " " * width
+end

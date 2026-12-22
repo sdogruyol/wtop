@@ -1,0 +1,143 @@
+module tests/monitor_test
+
+import itui/src/tui::{Ansi, KeyEvent}
+import wintop/monitor::{State, SortKey}
+import wintop/sampling::{Snapshot, ProcessRow}
+import wintop/view::{frame, size_text, uptime_text}
+import wintop/winapi::{MemoryInfo}
+
+GIB = 1_u64 << 30
+
+def row(pid : Int32, name : String, cpu : Float64, memory : Int32) : ProcessRow
+  ProcessRow.new(pid.to_u64, name, pid, cpu, memory.to_u64)
+end
+
+def snapshot(rows : Array(ProcessRow), cores : Int32 = 4) : Snapshot
+  loads = [] of Float64
+  cores.times { loads << 50.0 }
+  Snapshot.new(50.0, loads, MemoryInfo.new(GIB * 16_u64, GIB * 4_u64, GIB, GIB * 8_u64, GIB * 32_u64), rows, 90061_u64)
+end
+
+def sample_rows : Array(ProcessRow)
+  [row(10, "beta.exe", 5.0, 300), row(20, "Alpha.exe", 1.0, 900), row(30, "gamma.exe", 9.0, 100)]
+end
+
+def state(rows : Array(ProcessRow) = sample_rows) : State
+  made = State.new(snapshot(rows), "Test CPU")
+  made.table_at(10, 5)
+  made
+end
+
+def type(state : State, keys : String) : Nil
+  KeyEvent.parse_all(keys).each { |key| state.press(key) }
+end
+
+def pids(state : State) : Array(UInt64)
+  state.rows.map { |r| r.pid }
+end
+
+test "the busiest process comes first" do
+  assert_eq [30_u64, 10_u64, 20_u64], pids(state)
+end
+
+test "each column sorts, r reverses, and arrows move between columns" do
+  s = state
+  type(s, "m")
+  assert_eq [20_u64, 10_u64, 30_u64], pids(s)
+  type(s, "n")
+  assert_eq [20_u64, 10_u64, 30_u64], pids(s)
+  type(s, "r")
+  assert_eq [30_u64, 10_u64, 20_u64], pids(s)
+  type(s, "p")
+  assert_eq [10_u64, 20_u64, 30_u64], pids(s)
+  type(s, "\e[D")
+  assert s.sort == SortKey::Cpu
+  type(s, "\e[C")
+  assert s.sort == SortKey::Pid
+end
+
+test "the filter takes letters that are commands elsewhere, and any case" do
+  s = state
+  type(s, "fALP")
+  assert_eq [20_u64], pids(s)
+  type(s, "q")
+  assert_eq 0, s.rows.size
+  type(s, "\x7F")
+  assert_eq "ALP", s.filter
+  type(s, "\r")
+  assert !s.editing
+  assert_eq [20_u64], pids(s)
+  type(s, "\e")
+  assert_eq 3, s.rows.size
+end
+
+test "q and ctrl-c quit, and q does not while a filter is typed" do
+  assert !state.press(KeyEvent.parse("q"))
+  assert !state.press(KeyEvent.parse("\x03"))
+  s = state
+  type(s, "f")
+  assert s.press(KeyEvent.parse("q"))
+  assert !s.press(KeyEvent.parse("\x03"))
+end
+
+test "the cursor follows its process, and holds its row when that ends" do
+  s = state
+  type(s, "\e[B")
+  assert_eq 1, s.cursor
+  s.update(snapshot([row(10, "beta.exe", 99.0, 300), row(20, "Alpha.exe", 1.0, 900), row(30, "gamma.exe", 9.0, 100)]))
+  assert_eq 0, s.cursor
+  s.update(snapshot([row(20, "Alpha.exe", 1.0, 900)]))
+  assert_eq 0, s.cursor
+end
+
+test "a cursor nobody moved stays on the first row" do
+  s = state
+  s.update(snapshot([row(10, "beta.exe", 99.0, 300), row(30, "gamma.exe", 9.0, 100)]))
+  assert_eq 0, s.cursor
+  assert_eq 10_u64, s.rows[s.cursor].pid
+end
+
+test "the table scrolls to keep the cursor in sight, and a click picks a row" do
+  many = [] of ProcessRow
+  50.times { |i| many << row(i + 1, "p#{i}", 0.0, 0) }
+  s = state(many)
+  type(s, "\e[F")
+  assert_eq 49, s.cursor
+  assert_eq 45, s.offset
+  type(s, "\e[<0;40;12M")
+  assert_eq 47, s.cursor
+  type(s, "\e[H")
+  assert_eq 0, s.offset
+end
+
+test "every frame is exactly the terminal's size" do
+  many = [] of ProcessRow
+  80.times { |i| many << row(i + 1, "a_rather_long_process_name_#{i}.exe", 3.0, 1 << 20) }
+  [1, 4, 16, 64, 128].each do |cores|
+    [[60, 16], [80, 24], [100, 30], [137, 41], [240, 70], [40, 10], [10, 3]].each do |size|
+      s = State.new(snapshot(many, cores), "A processor with quite a long name indeed @ 3.00GHz")
+      s.update(snapshot(many, cores))
+      ["", "f", "long"].each do |keys|
+        type(s, keys)
+        lines = frame(s, size[0], size[1])
+        assert_eq size[1], lines.size
+        lines.each { |line| assert_eq size[0], Ansi.visible_width(line) }
+      end
+    end
+  end
+end
+
+test "a narrow memory panel drops the commit limit, not the commit" do
+  narrow = frame(state, 80, 24).map { |line| Ansi.strip(line) }
+  assert narrow.any? { |line| line.includes?("commit           8.0 GiB│") }
+  wide = frame(state, 120, 30).map { |line| Ansi.strip(line) }
+  assert wide.any? { |line| line.includes?("8.0 GiB / 32.0 GiB│") }
+end
+
+test "sizes and uptime read as people write them" do
+  assert_eq "12 KiB", size_text(12288_u64)
+  assert_eq "5 MiB", size_text(5_u64 << 20)
+  assert_eq "1.5 GiB", size_text(3_u64 << 29)
+  assert_eq "1d 01:01:01", uptime_text(90061_u64)
+  assert_eq "00:00:59", uptime_text(59_u64)
+end
