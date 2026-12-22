@@ -302,25 +302,32 @@ def refusal : EndError
   end
 end
 
-# The reader keeps its buffer between samples; the process list is a few
-# hundred kilobytes and is asked for every tick.
 # What is kept of a process for as long as it runs: its name, so that it
 # stays one string, and a handle to ask about its traffic with, null if there
-# is none.
-struct Known
+# is none. *seen* is the last reading it was in.
+class Known
   getter started : UInt64
   getter name : String
   getter handle : Pointer(Void)
+  getter seen : UInt64
 
   def initialize(@started : UInt64, @name : String, @handle : Pointer(Void))
+    @seen = 0_u64
+  end
+
+  def see(reading : UInt64) : Nil
+    @seen = reading
   end
 end
 
+# The reader keeps its buffer between samples; the process list is a
+# megabyte, with a line for every thread, and is asked for every time.
 pub class Native
   @buffer : Pointer(UInt8)
   @capacity : Int32
-  # The processes of the last reading, by pid.
+  # The processes of the last reading, by pid, and how many there have been.
   @known : Hash(UInt64, Known)
+  @readings : UInt64
   # Received and sent, and whether this Windows counts them.
   @traffic : Pointer(UInt64)
   @counts : Bool
@@ -331,6 +338,7 @@ pub class Native
     @capacity = 1 << 20
     @buffer = Pointer(UInt8).malloc(@capacity.to_u64)
     @known = Hash(UInt64, Known).new
+    @readings = 0_u64
     @small = Pointer(UInt64).malloc(32_u64)
     @traffic = Pointer(UInt64).malloc(2_u64)
     @counts = false
@@ -341,8 +349,8 @@ pub class Native
   # Every process but the idle one, which is the absence of work.
   def processes : Array(RawProcess) | NativeError
     length = query(PROCESS_INFORMATION)!
-    list = Array(RawProcess).new(512)
-    present = Hash(UInt64, Known).new
+    list = Array(RawProcess).new(@known.size + 32)
+    @readings += 1_u64
     offset = 0
     while offset + PROCESS_RECORD <= length
       record = @buffer + offset
@@ -352,9 +360,12 @@ pub class Native
         known = @known[pid]?
         unless known.is_a?(Known) && known.started == started
           text = narrow(Pointer(UInt16).new(word(record, 64)), (half(record, 56) // 2_u32).to_i32)
+          # Its pid was another's, whose end was not seen.
+          close(known) if known.is_a?(Known)
           known = Known.new(started, text.empty? ? "pid #{pid}" : text, open(pid))
+          @known[pid] = known
         end
-        present[pid] = known
+        known.see(@readings)
         counted = counted?(known.handle)
         threads = half(record, 4, 32).to_i32
         list << RawProcess.new(
@@ -378,12 +389,20 @@ pub class Native
       break if step == 0
       offset += step
     end
-    @known.each do |pid, old|
-      now = present[pid]?
-      LibWtopKernel.CloseHandle(old.handle) if old.handle.address != 0_u64 && !(now.is_a?(Known) && now.started == old.started)
-    end
-    @known = present
+    forget_ended if @known.size > list.size
     list
+  end
+
+  private def forget_ended : Nil
+    left = Hash(UInt64, Known).new
+    @known.each { |pid, process| process.seen == @readings ? (left[pid] = process) : close(process) }
+    @known = left
+    nil
+  end
+
+  private def close(process : Known) : Nil
+    LibWtopKernel.CloseHandle(process.handle) if process.handle.address != 0_u64
+    nil
   end
 
   # A handle to ask about a process's traffic with, null where that is
