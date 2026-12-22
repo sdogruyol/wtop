@@ -27,7 +27,10 @@ pub enum Grouping : Int32
   Tree    = 2
 end
 
-SORT_KEYS = [SortKey::Pid, SortKey::Name, SortKey::Threads, SortKey::Memory, SortKey::Io, SortKey::Gpu, SortKey::Cpu]
+SORT_KEYS   = [SortKey::Pid, SortKey::Name, SortKey::Threads, SortKey::Memory, SortKey::Io, SortKey::Gpu, SortKey::Cpu]
+SORT_NAMES  = ["pid", "name", "threads", "memory", "io", "gpu", "cpu"]
+GROUPINGS   = [Grouping::Flat, Grouping::Program, Grouping::Tree]
+GROUP_NAMES = ["flat", "program", "tree"]
 
 INTERVALS = [250, 500, 1000, 2000, 5000]
 
@@ -263,6 +266,35 @@ pub class State
 
   def tell(notice : String) : Nil
     @notice = notice
+  end
+
+  # The choices worth keeping between runs, a line each.
+  def settings : String
+    "sort=#{SORT_NAMES[@sort.value]}\nascending=#{@ascending}\nview=#{GROUP_NAMES[@grouping.value]}\ninterval=#{interval}\n"
+  end
+
+  # Takes what `settings` wrote. A line that says nothing known is skipped.
+  def restore(text : String) : Nil
+    text.each_line do |line|
+      parts = line.split('=')
+      next if parts.size != 2
+      value = parts[1].strip
+      case parts[0].strip
+      when "sort"
+        found = SORT_NAMES.index(value)
+        @sort = SORT_KEYS[found] if found.is_a?(Int32)
+      when "view"
+        found = GROUP_NAMES.index(value)
+        @grouping = GROUPINGS[found] if found.is_a?(Int32)
+      when "interval"
+        number = value.to_i?
+        found = number.is_a?(Int32) ? INTERVALS.index(number) : nil
+        @interval = found if found.is_a?(Int32)
+      when "ascending"
+        @ascending = value == "true"
+      end
+    end
+    arrange
   end
 
   # Answers false when the key ends the program.

@@ -240,6 +240,18 @@ test "enter opens the details, which are asked for once a process" do
   assert !s.detailing
 end
 
+test "settings come back, and nonsense in them is skipped" do
+  s = state
+  type(s, "mrg+")
+  kept = s.settings
+  other = state
+  other.restore(kept)
+  assert_eq kept, other.settings
+  assert_eq "sort=memory\nascending=true\nview=program\ninterval=2000\n", kept
+  other.restore("sort=beauty\ninterval=7\nview\n=\n\nview=tree")
+  assert_eq "sort=memory\nascending=true\nview=tree\ninterval=2000\n", other.settings
+end
+
 def ended(state : State) : Array(UInt64)
   state.take_confirmed.map { |r| r.pid }
 end

@@ -1,0 +1,31 @@
+module tests/settings_test
+
+import std/dir::{Dir}
+import std/env::{ENV}
+import std/file::{File}
+import std/process::{Process}
+import wintop/settings::{load_settings, save_settings}
+
+# A folder of this run's own, so the person's settings are left alone.
+HOME = File.join(ENV["TEMP"], "wintop-test-#{Process.pid}")
+
+test "settings are read back as they were written" do
+  Dir.mkdir_p(HOME)
+  ENV["APPDATA"] = HOME
+  assert_eq "", load_settings
+  save_settings("sort=cpu\n")
+  save_settings("sort=name\n")
+  assert_eq "sort=name\n", load_settings
+  File.delete(File.join(HOME, "wintop", "settings"))
+  Dir.rmdir(File.join(HOME, "wintop"))
+  Dir.rmdir(HOME)
+end
+
+test "without a folder to keep them in there are none, and no harm" do
+  ENV["APPDATA"] = File.join(HOME, "nowhere")
+  save_settings("sort=cpu\n")
+  assert_eq "", load_settings
+  ENV["APPDATA"] = nil
+  save_settings("sort=cpu\n")
+  assert_eq "", load_settings
+end

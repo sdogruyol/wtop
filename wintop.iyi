@@ -8,10 +8,11 @@ import wintop/drawing::{Screen}
 import wintop/sampling::{Sampler, Snapshot, ProcessRow}
 import wintop/winapi::{NativeError, EndError, end_process, process_details}
 import wintop/monitor::{State}
+import wintop/settings::{load_settings, save_settings}
 import wintop/view::{frame}
 import itui/src/tui::{KeyEvent, Terminal}
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 USAGE = <<-TEXT
   Usage: wintop [options]
@@ -144,9 +145,11 @@ def run : Nil
   fail("standard input and output must be a terminal; --once prints one frame") unless Terminal.tty?
   sampler = Sampler.new
   state = start(sampler)
+  state.restore(load_settings)
   Terminal.enter_alt_screen
   defer Terminal.exit_alt_screen
   Terminal.with_raw_mode(mouse: true) { watch(sampler, state) }
+  save_settings(state.settings)
 end
 
 def print_once(size : String) : Nil

@@ -1,0 +1,33 @@
+# The choices kept between runs, in %APPDATA%\wintop\settings. Not being
+# able to read or write them is no reason not to run.
+module wintop/settings
+
+import std/dir::{Dir}
+import std/env::{ENV}
+import std/file::{File}
+
+def folder : String?
+  base = ENV["APPDATA"]?
+  base.is_a?(String) && !base.empty? ? File.join(base, "wintop") : nil
+end
+
+pub def load_settings : String
+  place = folder
+  return "" unless place.is_a?(String)
+  text = File.read?(File.join(place, "settings"))
+  text.is_a?(String) ? text : ""
+end
+
+pub def save_settings(text : String) : Nil
+  place = folder
+  return unless place.is_a?(String)
+  # A folder that cannot be made is the write's failure too, not a panic.
+  return unless File.directory?(place) || (File.writable?(ENV["APPDATA"]) && make(place))
+  File.write?(File.join(place, "settings"), text)
+  nil
+end
+
+def make(place : String) : Bool
+  Dir.mkdir_p(place)
+  true
+end
