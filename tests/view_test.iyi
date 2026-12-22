@@ -35,7 +35,7 @@ SIZES = [{50, 14}, {83, 20}, {84, 14}, {84, 24}, {100, 30}, {137, 41}, {240, 70}
 # Every size with every way of looking, each line as wide as the terminal.
 def holds(cores : Int32, disks : Int32, gpu : Bool) : Nil
   taken = machine(cores, disks, gpu)
-  ["", "x", "fname", "f", "?", "ne\e[F"].each do |keys|
+  ["", "g", "e", "x", "gx", "fname", "f", "?", "ne\e[F"].each do |keys|
     state = State.new(taken, "A processor with quite a long name indeed @ 3.00GHz")
     state.update(taken)
     KeyEvent.parse_all(keys).each { |key| state.press(key) }

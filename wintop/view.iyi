@@ -8,7 +8,7 @@ import std/format::{sprintf}
 import std/text
 import wintop/counters::{GpuInfo}
 import wintop/drawing::*
-import wintop/monitor::{Heading, Line, Place, State, SortKey}
+import wintop/monitor::{Grouping, Heading, Line, Place, State, SortKey}
 import wintop/sampling::{DiskRow}
 import itui/src/tui::{Ansi, Color, HelpBar, KeyBinding}
 
@@ -25,6 +25,8 @@ KEYS = [
   {"c m i u", "sort by CPU, memory, I/O, GPU"},
   {"p n t", "sort by pid, name, threads"},
   {"r", "reverse the order"},
+  {"g", "one line for each program"},
+  {"e", "processes as a tree"},
   {"f  /", "filter by name or pid"},
   {"x  Delete", "end it, after asking"},
   {"+ -", "sample less or more often"},
@@ -317,7 +319,12 @@ end
 
 def table_title(state : State) : String
   return "filter: #{state.filter}▏" if state.editing
-  state.filter.empty? ? "processes" : "processes ─ filter: #{state.filter}"
+  title = case state.grouping
+          in Grouping::Flat    then "processes"
+          in Grouping::Program then "programs"
+          in Grouping::Tree    then "process tree"
+          end
+  state.filter.empty? ? title : "#{title} ─ filter: #{state.filter}"
 end
 
 def process_line(state : State, line : Line, columns : Array(Column)) : String
@@ -378,7 +385,7 @@ def keys_line(state : State, width : Int32) : String
              else
                [
                  bind("q", "quit"), bind("?", "keys"), bind("↑↓", "select"), bind("←→", "sort"),
-                 bind("f", "filter"),
+                 bind("f", "filter"), bind("g", "programs"), bind("e", "tree"),
                  bind("x", "end"),
                ]
              end

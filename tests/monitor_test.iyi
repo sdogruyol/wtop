@@ -2,7 +2,7 @@ module tests/monitor_test
 
 import itui/src/tui::{Ansi, KeyEvent}
 import wintop/counters::{GpuInfo}
-import wintop/monitor::{Heading, Place, State, SortKey}
+import wintop/monitor::{Grouping, Heading, Place, State, SortKey}
 import wintop/sampling::{DiskRow, NetworkRow, Snapshot, ProcessRow}
 import wintop/view::{frame, rate_text, size_text, uptime_text}
 import wintop/winapi::{MemoryInfo}
@@ -136,11 +136,60 @@ test "a click on a heading sorts by it, and another turns it round" do
   assert !s.ascending
 end
 
+def family : Array(ProcessRow)
+  [
+    row(10, "web.exe", 1.0, 100, started: 1),
+    row(20, "web.exe", 2.0, 300, parent: 10, started: 2),
+    row(30, "web.exe", 4.0, 200, parent: 20, started: 3),
+    row(40, "shell.exe", 5.0, 50, parent: 10, started: 4),
+    row(50, "lost.exe", 0.5, 10, parent: 40, started: 1),
+  ]
+end
+
+test "g adds up a program's processes" do
+  s = state(family)
+  type(s, "g")
+  assert_eq 3, s.lines.size
+  web = s.lines[0]
+  assert_eq "web.exe", web.row.name
+  assert_eq 7.0, web.row.cpu
+  assert_eq 600_u64, web.row.memory
+  assert_eq 3, web.members.size
+  type(s, "g")
+  assert_eq 5, s.lines.size
+end
+
+test "x on a program asks about all of it" do
+  s = state(family)
+  type(s, "gx")
+  assert Ansi.strip(frame(s, 120, 30)[29]).includes?("End all 3 processes of web.exe?")
+  type(s, "y")
+  assert_eq [20_u64, 30_u64, 10_u64], ended(s)
+end
+
+test "the cursor follows a program whichever process leads it" do
+  s = state(family)
+  type(s, "gj")
+  assert_eq "shell.exe", s.lines[s.cursor].row.name
+  s.update(snapshot([row(60, "shell.exe", 90.0, 1, started: 9), row(10, "web.exe", 1.0, 100, started: 1)]))
+  assert_eq 0, s.cursor
+end
+
+test "the tree hangs processes under the one that started them" do
+  s = state(family)
+  type(s, "e")
+  names = s.lines.map { |line| "#{line.branch}#{line.row.pid}" }
+  # lost.exe is older than the process that now has its parent's pid.
+  assert_eq ["10", "├ 40", "└ 20", "  └ 30", "50"], names
+end
+
 test "a trail is the line's own load, sample by sample" do
   s = state([row(1, "a.exe", 1.0, 1), row(2, "a.exe", 2.0, 1), row(3, "b.exe", 9.0, 1)])
   s.update(snapshot([row(1, "a.exe", 4.0, 1), row(2, "a.exe", 8.0, 1)]))
   assert_eq [2.0, 8.0], s.trail(s.lines[0], 10)
-  assert_eq [8.0], s.trail(s.lines[0], 1)
+  type(s, "g")
+  assert_eq [3.0, 12.0], s.trail(s.lines[0], 10)
+  assert_eq [12.0], s.trail(s.lines[0], 1)
 end
 
 def ended(state : State) : Array(UInt64)

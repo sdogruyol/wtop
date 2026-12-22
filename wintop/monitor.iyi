@@ -18,6 +18,14 @@ pub enum SortKey : Int32
   Cpu     = 6
 end
 
+# Every process on its own, one line for a program and all its processes, or
+# each process under the one that started it.
+pub enum Grouping : Int32
+  Flat    = 0
+  Program = 1
+  Tree    = 2
+end
+
 SORT_KEYS = [SortKey::Pid, SortKey::Name, SortKey::Threads, SortKey::Memory, SortKey::Io, SortKey::Gpu, SortKey::Cpu]
 
 INTERVALS = [250, 500, 1000, 2000, 5000]
@@ -39,8 +47,8 @@ pub struct Point
   end
 end
 
-# A line of the table: what it shows, the processes behind it, and what is
-# drawn before the name.
+# A line of the table: a process, or a program with the sums of its
+# processes. *branch* is what the tree draws before the name.
 pub struct Line
   getter row : ProcessRow
   getter members : Array(ProcessRow)
@@ -79,6 +87,7 @@ pub class State
   getter lines : Array(Line)
   getter sort : SortKey
   getter ascending : Bool
+  getter grouping : Grouping
   getter filter : String
   getter editing : Bool
   getter helping : Bool
@@ -102,6 +111,7 @@ pub class State
     @lines = [] of Line
     @sort = SortKey::Cpu
     @ascending = false
+    @grouping = Grouping::Flat
     @filter = ""
     @editing = false
     @helping = false
@@ -152,7 +162,7 @@ pub class State
   end
 
   private def of_line?(line : Line, row : ProcessRow) : Bool
-    row.same?(line.row)
+    @grouping == Grouping::Program ? row.name == line.row.name : row.same?(line.row)
   end
 
   def update(snapshot : Snapshot) : Nil
@@ -236,6 +246,8 @@ pub class State
     when "i"      then sort_on(SortKey::Io)
     when "u"      then sort_on(SortKey::Gpu)
     when "r"      then reverse
+    when "g"      then group_by(Grouping::Program)
+    when "e"      then group_by(Grouping::Tree)
     when "f", "/" then @editing = true
     when "x"      then ask
     when "?"      then @helping = true
@@ -328,6 +340,12 @@ pub class State
     arrange
   end
 
+  private def group_by(grouping : Grouping) : Nil
+    @grouping = @grouping == grouping ? Grouping::Flat : grouping
+    top
+    arrange
+  end
+
   private def sort_by(step : Int32) : Nil
     sort_on(SORT_KEYS[(@sort.value + step + SORT_KEYS.size) % SORT_KEYS.size])
   end
@@ -353,10 +371,107 @@ pub class State
       rows = rows.select { |row| row.name.downcase.includes?(wanted) || row.pid.to_s.starts_with?(wanted) }
     end
     lines = [] of Line
-    rows.each { |row| lines << Line.new(row, [row]) }
-    order(lines)
+    if @grouping == Grouping::Program
+      lines = programs(rows)
+    elsif @grouping == Grouping::Tree && wanted.empty?
+      lines = tree(rows)
+    else
+      rows.each { |row| lines << Line.new(row, [row]) }
+      order(lines)
+    end
     @lines = lines
     settle
+  end
+
+  private def programs(rows : Array(ProcessRow)) : Array(Line)
+    members = Hash(String, Array(ProcessRow)).new
+    names = [] of String
+    rows.each do |row|
+      known = members[row.name]?
+      if known.is_a?(Array(ProcessRow))
+        known << row
+      else
+        members[row.name] = [row]
+        names << row.name
+      end
+    end
+    lines = names.map do |name|
+      mine = members[name]
+      mine.sort_in_place { |a, b| b.memory > a.memory ? 1 : (b.memory < a.memory ? -1 : 0) } if mine.size > 1
+      mine.size == 1 ? Line.new(mine[0], mine) : Line.new(sum(mine), mine)
+    end
+    order(lines)
+    lines
+  end
+
+  private def sum(rows : Array(ProcessRow)) : ProcessRow
+    threads = 0
+    handles = 0
+    cpu = 0.0
+    memory = 0_u64
+    io = 0.0
+    gpu = 0.0
+    rows.each do |row|
+      threads += row.threads
+      handles += row.handles
+      cpu += row.cpu
+      memory += row.memory
+      io += row.io
+      gpu += row.gpu
+    end
+    first = rows[0]
+    ProcessRow.new(
+      pid: first.pid, name: first.name, threads: threads, cpu: cpu, memory: memory, started: first.started,
+      parent: first.parent, io: io, gpu: gpu > 100.0 ? 100.0 : gpu, handles: handles, priority: first.priority
+    )
+  end
+
+  # Each process under the one that started it, siblings in the table's
+  # order. A parent that ended may have left its pid to a younger process,
+  # which is nobody's parent here; a parent is always the older one, so
+  # there is no going round.
+  private def tree(rows : Array(ProcessRow)) : Array(Line)
+    known = Hash(UInt64, ProcessRow).new
+    rows.each { |row| known[row.pid] = row }
+    children = Hash(UInt64, Array(Line)).new
+    roots = [] of Line
+    rows.each do |row|
+      line = Line.new(row, [row])
+      parent = known[row.parent]?
+      if parent.is_a?(ProcessRow) && older?(parent, row)
+        mine = children[row.parent]?
+        if mine.is_a?(Array(Line))
+          mine << line
+        else
+          children[row.parent] = [line]
+        end
+      else
+        roots << line
+      end
+    end
+    order(roots)
+    lines = [] of Line
+    roots.each do |line|
+      lines << line
+      grow(lines, children, line.row.pid, "")
+    end
+    lines
+  end
+
+  private def older?(parent : ProcessRow, child : ProcessRow) : Bool
+    parent.started < child.started || (parent.started == child.started && parent.pid < child.pid)
+  end
+
+  private def grow(lines : Array(Line), children : Hash(UInt64, Array(Line)), pid : UInt64, trunk : String) : Nil
+    mine = children[pid]?
+    return unless mine.is_a?(Array(Line))
+    order(mine)
+    mine.each_with_index do |line, i|
+      last = i == mine.size - 1
+      lines << Line.new(line.row, line.members, trunk + (last ? "└ " : "├ "))
+      grow(lines, children, line.row.pid, trunk + (last ? "  " : "│ "))
+    end
+    nil
   end
 
   private def order(lines : Array(Line)) : Nil
