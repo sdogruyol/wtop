@@ -170,3 +170,7 @@ iyi test
 </details>
 
 Written in [iyi](https://iyi.dev) with [itui](https://github.com/canermastan/itui).
+
+## License
+
+[MIT](LICENSE)
