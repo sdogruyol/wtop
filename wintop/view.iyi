@@ -29,8 +29,10 @@ KEYS = [
   {"e", "processes as a tree"},
   {"f  /", "filter by name or pid"},
   {"x  Delete", "end it, after asking"},
+  {"Space", "hold the picture still"},
+  {"[  ]", "go back and forward in time"},
   {"+ -", "sample less or more often"},
-  {"Esc", "leave the filter"},
+  {"Esc", "leave the filter, the past"},
   {"q  Ctrl-C", "quit"},
 ]
 
@@ -135,8 +137,8 @@ def cpu_panel(state : State, width : Int32, height : Int32) : Array(String)
     left = i == 0 ? spread(total, paint(rest, Palette.dim), room) : plot[i - 1]
     lines << left + (side == 0 ? "" : " " + cores[i])
   end
-  note = "up #{uptime_text(snapshot.uptime)} ─ #{state.interval} ms"
-  panel(state.cpu_name.strip, note, lines, width, height, Palette.cpu)
+  note = state.paused ? "#{state.seconds_ago} s ago" : "up #{uptime_text(snapshot.uptime)} ─ #{state.interval} ms"
+  panel(state.cpu_name.strip, note, lines, width, height, state.paused ? Palette.warning : Palette.cpu)
 end
 
 # The processors in as many columns as they need, each with the widest meter
@@ -382,11 +384,13 @@ end
 def keys_line(state : State, width : Int32) : String
   bindings = if state.editing
                [bind("enter", "keep"), bind("esc", "clear")]
+             elsif state.paused
+               [bind("[ ]", "back, forward"), bind("space", "return to now"), bind("↑↓", "select"), bind("q", "quit")]
              else
                [
                  bind("q", "quit"), bind("?", "keys"), bind("↑↓", "select"), bind("←→", "sort"),
                  bind("f", "filter"), bind("g", "programs"), bind("e", "tree"),
-                 bind("x", "end"),
+                 bind("x", "end"), bind("[", "back in time"),
                ]
              end
   while !bindings.empty?

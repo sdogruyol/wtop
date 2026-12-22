@@ -183,6 +183,35 @@ test "the tree hangs processes under the one that started them" do
   assert_eq ["10", "├ 40", "└ 20", "  └ 30", "50"], names
 end
 
+test "going back shows an old sample, which stays while new ones come" do
+  s = state([row(1, "old.exe", 80.0, 1)])
+  s.update(snapshot([row(2, "mid.exe", 1.0, 1)], at: 1))
+  s.update(snapshot([row(3, "new.exe", 1.0, 1)], at: 3))
+  assert_eq "new.exe", s.lines[0].row.name
+  type(s, "[[")
+  assert_eq "old.exe", s.lines[0].row.name
+  assert_eq 3, s.seconds_ago
+  s.update(snapshot([row(4, "newer.exe", 1.0, 1)], at: 5))
+  assert_eq "old.exe", s.lines[0].row.name
+  assert_eq 5, s.seconds_ago
+  type(s, "[]")
+  assert_eq "mid.exe", s.lines[0].row.name
+  type(s, " ")
+  assert !s.paused
+  assert_eq "newer.exe", s.lines[0].row.name
+end
+
+test "the past is bounded, and a held sample moves up when it falls out" do
+  s = state([row(1, "first.exe", 1.0, 1)])
+  type(s, " ")
+  400.times { |i| s.update(snapshot([row(2, "later.exe", 1.0, 1)], at: i + 1)) }
+  assert s.paused
+  assert_eq "later.exe", s.lines[0].row.name
+  assert_eq 299, s.seconds_ago
+  # The graphs end at the sample on the screen too.
+  assert_eq 400 - 299, s.points(2000).size
+end
+
 test "a trail is the line's own load, sample by sample" do
   s = state([row(1, "a.exe", 1.0, 1), row(2, "a.exe", 2.0, 1), row(3, "b.exe", 9.0, 1)])
   s.update(snapshot([row(1, "a.exe", 4.0, 1), row(2, "a.exe", 8.0, 1)]))

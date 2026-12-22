@@ -30,9 +30,9 @@ SORT_KEYS = [SortKey::Pid, SortKey::Name, SortKey::Threads, SortKey::Memory, Sor
 
 INTERVALS = [250, 500, 1000, 2000, 5000]
 
-# The samples whose processes are kept, for the graph on each line, and the
-# longer run of samples the big graphs are drawn from.
-PAST    =   20
+# The samples whose processes are kept, which is how far back one can go,
+# and the longer run of samples the graphs are drawn from.
+PAST    =  300
 HISTORY = 1024
 
 # What the graphs show of one sample.
@@ -106,6 +106,8 @@ pub class State
   @followed : ProcessRow?
   @past : Array(Snapshot)
   @points : Array(Point)
+  # How many samples before the last one is shown; nil follows the last.
+  @back : Int32?
 
   def initialize(snapshot : Snapshot, @cpu_name : String)
     @lines = [] of Line
@@ -125,6 +127,7 @@ pub class State
     @followed = nil
     @past = [snapshot]
     @points = [] of Point
+    @back = nil
     arrange
   end
 
@@ -136,23 +139,37 @@ pub class State
     @place.page
   end
 
+  # The sample on the screen.
   def snapshot : Snapshot
-    @past[@past.size - 1]
+    @past[@past.size - 1 - behind]
   end
 
-  # The graphs' last points, *count* at most.
+  def paused : Bool
+    !@back.nil?
+  end
+
+  # How long before the last sample the one on the screen was taken.
+  def seconds_ago : Int32
+    ((@past[@past.size - 1].time - snapshot.time) // 10_000_000_u64).to_i32
+  end
+
+  # The graphs' points up to the sample on the screen, *count* at most.
   def points(count : Int32) : Array(Point)
-    first = @points.size - count
+    last = @points.size - behind
+    last = 0 if last < 0
+    first = last - count
     first = 0 if first < 0
-    @points[first, @points.size - first]
+    @points[first, last - first]
   end
 
-  # A line's share of the processor in the last *count* samples, oldest first.
+  # A line's share of the processor in the *count* samples up to the one on
+  # the screen, oldest first.
   def trail(line : Line, count : Int32) : Array(Float64)
     values = [] of Float64
-    index = @past.size - count
+    last = @past.size - behind
+    index = last - count
     index = 0 if index < 0
-    while index < @past.size
+    while index < last
       sum = 0.0
       @past[index].processes.each { |row| sum += row.cpu if of_line?(line, row) }
       values << sum
@@ -178,7 +195,14 @@ pub class State
       up: snapshot.network.up
     )
     @points.shift if @points.size > HISTORY
+    # The sample looked at stays, until it is the oldest there is.
+    back = @back
+    @back = back + 1 < @past.size ? back + 1 : @past.size - 1 if back.is_a?(Int32)
     arrange
+  end
+
+  private def behind : Int32
+    @back || 0
   end
 
   # Told by the view.
@@ -251,6 +275,8 @@ pub class State
     when "f", "/" then @editing = true
     when "x"      then ask
     when "?"      then @helping = true
+    when "[", "," then travel(1)
+    when "]", "." then travel(-1)
     when "+", "=" then @interval += 1 if @interval < INTERVALS.size - 1
     when "-"      then @interval -= 1 if @interval > 0
     end
@@ -268,9 +294,34 @@ pub class State
     when KeyKind::Right    then sort_by(1)
     when KeyKind::Home     then top
     when KeyKind::Delete   then ask
-    when KeyKind::Escape   then search("")
+    when KeyKind::Space
+      @back = paused ? nil : 0
+      arrange
+    when KeyKind::Escape then leave
     end
     nil
+  end
+
+  # Out of the last thing gone into.
+  private def leave : Nil
+    if !@filter.empty?
+      search("")
+    elsif paused
+      @back = nil
+      arrange
+    end
+    nil
+  end
+
+  # *steps* samples further back, or forward; past the last is the present.
+  private def travel(steps : Int32) : Nil
+    target = behind + steps
+    if target < 0
+      @back = nil
+    else
+      @back = target < @past.size ? target : @past.size - 1
+    end
+    arrange
   end
 
   private def ask : Nil
