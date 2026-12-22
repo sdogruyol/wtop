@@ -38,6 +38,7 @@ Delete `%LOCALAPPDATA%\Programs\wtop` and `%APPDATA%\wtop`, and take the first o
 ## Features
 
 - ⏪ **Go back in time.** The last 300 samples are kept, processes and all.
+- 🔒 **Find who is using a file.** Paste its path, and end what holds it.
 - 🔌 **Find who has a port open.** Type `:3000` and there it is.
 - 📈 **Find what leaks.** Sort by how much memory grew.
 - 🏷️ **Know your `svchost.exe`.** Each is shown with the services it runs, and found by them.
@@ -62,6 +63,13 @@ it is connected to. A `:` alone lists everything with an open port.
 
 <img src="docs/shots/port.png" width="820" alt="The table filtered by port 3000, with the details of node.exe above it">
 
+### "The file is open in another program"
+
+Press `f`, paste the path of the file and press `Enter`: those that have it open are left. It works for a
+program, a DLL or a folder too, and needs no administrator rights. `x` ends the one chosen.
+
+<img src="docs/shots/file.png" width="820" alt="The table filtered by the path of orders.db, with the three processes that use it">
+
 ### Themes
 
 `T` goes to the next one, and wtop remembers it.
@@ -78,7 +86,7 @@ Press `?` in wtop to see them all. These are enough to start:
 |---|---|
 | `↑` `↓` | choose a process |
 | `Enter` | its details |
-| `f` | filter by name, service, pid or `:port` |
+| `f` | filter by name, service, pid, `:port` or the path of a file |
 | `g` / `e` | group by program / show as a tree |
 | `b` | go back to the busiest moment |
 | `x` | end the process, after asking |
@@ -97,7 +105,7 @@ Press `?` in wtop to see them all. These are enough to start:
 | `r` | reverse the order |
 | **Look closer** | |
 | `Enter` | details: path, command line, services, user, parent, ports, connections, GPU memory, CPU graph |
-| `f` or `/` | filter by name, service or pid, or by open port as `:8080`; `Enter` keeps it, `Esc` clears it |
+| `f` or `/` | filter by name, service or pid, by open port as `:8080`, or by a file in use as `C:\file`; `Enter` keeps it, `Esc` clears it |
 | `g` | one line for each program |
 | `e` | the processes as a tree |
 | **Travel in time** | |
@@ -142,6 +150,8 @@ Two readings depend on your hardware:
   meters it, and is left out where Windows has no such meter.
 - A process grows from the first of the last 300 samples it is in. A program grows by the processes it
   started since, too.
+- Who uses a file is asked again every five seconds. A folder is used by those that are in it, not by
+  those that use a file in it.
 - Ports and connections are those of now, also while looking at the past.
 - The watts of an NVIDIA GPU are the percentage Windows gives, of the most the card may draw. A second
   wtop asks their library for that at the start, and ends.
@@ -184,7 +194,7 @@ iyi test
 | `wtop/themes.iyi` | the colours |
 | `wtop/settings.iyi` | what is kept between runs |
 | `wtop/heap.iyi` | when garbage is collected |
-| `wtop/winapi.iyi`, `devices.iyi`, `counters.iyi`, `adapters.iyi`, `coretemp.iyi`, `sockets.iyi`, `services.iyi`, `wide.iyi` | the Windows calls, and the only `@[Unsafe]` modules |
+| `wtop/winapi.iyi`, `devices.iyi`, `counters.iyi`, `adapters.iyi`, `coretemp.iyi`, `sockets.iyi`, `services.iyi`, `holders.iyi`, `wide.iyi` | the Windows calls, and the only `@[Unsafe]` modules |
 
 </details>
 

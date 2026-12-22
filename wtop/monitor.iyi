@@ -39,8 +39,10 @@ GROUP_NAMES = ["flat", "program", "tree"]
 
 INTERVALS = [250, 500, 1000, 2000, 5000]
 
-# How long the services are taken to stay the same, in 100 ns units.
+# How long the services and the users of a file are taken to stay the same,
+# in 100 ns units.
 SERVICES_LAST = 100_000_000_u64
+HOLDERS_LAST  =  50_000_000_u64
 
 NO_SERVICES = [] of Service
 
@@ -136,6 +138,12 @@ pub class State
   # The services of each process, and when they were asked for.
   @services : Hash(UInt64, Array(Service))
   @services_at : UInt64?
+  # The processes using the file the filter names, which one that was, when
+  # it was asked about and why there is no answer.
+  @holders : Array(UInt64)
+  @held : String
+  @held_at : UInt64
+  getter held_problem : String
   # The memory each process had in the oldest sample it is in.
   @before : Hash(UInt64, UInt64)
 
@@ -167,6 +175,10 @@ pub class State
     @sockets_at = nil
     @services = Hash(UInt64, Array(Service)).new
     @services_at = nil
+    @holders = [] of UInt64
+    @held = ""
+    @held_at = 0_u64
+    @held_problem = ""
     @before = Hash(UInt64, UInt64).new
     arrange
   end
@@ -356,6 +368,32 @@ pub class State
 
   private def services_of(row : ProcessRow) : Array(Service)
     @services[row.pid]? || NO_SERVICES
+  end
+
+  # The file or folder the filter names, "C:\\a.txt", or "". Explorer copies
+  # a path with quotes around it.
+  def file : String
+    text = @filter.strip
+    text = text[1, text.bytesize - 1] if text.starts_with?("\"")
+    text = text[0, text.bytesize - 1] if text.ends_with?("\"")
+    return text if text.starts_with?("\\\\")
+    text.size >= 3 && text[1] == ':' && (text[2] == '\\' || text[2] == '/') ? text : ""
+  end
+
+  # The file, if who uses it is to be asked: not while its name is typed, and
+  # now and then again.
+  def unheld : String?
+    path = file
+    return nil if path.empty? || @editing
+    path == @held && @past.last.time - @held_at < HOLDERS_LAST ? nil : path
+  end
+
+  def hold(path : String, pids : Array(UInt64), problem : String) : Nil
+    @held = path
+    @held_at = @past.last.time
+    @held_problem = problem
+    @holders = pids
+    arrange
   end
 
   # The name of process *pid* in the sample on the screen, or "".
@@ -681,6 +719,9 @@ pub class State
     wanted = @filter.downcase
     return rows if wanted.empty?
     return rows.select { |row| at_port?(row) } if by_port?
+    path = file
+    # Until it is asked who uses this file, nobody does.
+    return rows.select { |row| path == @held && @holders.includes?(row.pid) } unless path.empty?
     rows.select do |row|
       row.name.downcase.includes?(wanted) || row.pid.to_s.starts_with?(wanted) ||
         services_of(row).any? { |service| service.name.downcase.includes?(wanted) || service.title.downcase.includes?(wanted) }

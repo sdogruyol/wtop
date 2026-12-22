@@ -426,3 +426,42 @@ test "a service is found by its name and its title, and shown beside its process
   s.update(snapshot(sample_rows, at: 10))
   assert s.unserved?
 end
+
+test "a path as the filter leaves those that use the file" do
+  s = state
+  type(s, "f\"C:\\my docs\\a.txt\"")
+  assert_eq "C:\\my docs\\a.txt", s.file
+  # Not while it is typed.
+  assert_nil s.unheld
+  assert_eq NOBODY, pids(s)
+  type(s, "\r")
+  assert_eq "C:\\my docs\\a.txt", s.unheld || ""
+  s.hold(s.file, [20_u64, 4_u64], "")
+  assert_nil s.unheld
+  assert_eq [20_u64], pids(s)
+  assert Ansi.strip(frame(s, 120, 40).join("\n")).includes?("using C:\\my docs\\a.txt")
+  s.hold(s.file, NOBODY, "")
+  assert Ansi.strip(frame(s, 120, 40).join("\n")).includes?("nobody uses it")
+  s.hold(s.file, NOBODY, "there is no such file")
+  assert Ansi.strip(frame(s, 120, 40).join("\n")).includes?("there is no such file")
+  s.update(snapshot(sample_rows, at: 5))
+  assert !s.unheld.nil?
+  type(s, "\e")
+  assert_eq "", s.file
+  assert_eq 3, pids(s).size
+end
+
+test "what is no path is no file" do
+  ["c", "c:", "chrome.exe", ":80", "a:b", "\"", "\"\""].each do |text|
+    s = state
+    type(s, "f" + text)
+    assert_eq "", s.file, text
+  end
+  # A letter is not always a byte.
+  s = state
+  type(s, "f\"C:\\klasör ğüş\\微信.txt\"")
+  assert_eq "C:\\klasör ğüş\\微信.txt", s.file
+  s = state
+  type(s, "f\\\\server\\share")
+  assert_eq "\\\\server\\share", s.file
+end

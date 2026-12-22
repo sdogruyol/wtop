@@ -1,0 +1,71 @@
+# Who is using a file: the processes that have it open, run it or have it in
+# memory, and for a folder those that are in it.
+
+@[Unsafe("asks about files through kernel32 and ntdll")]
+module wtop/holders
+
+import std/int
+import wtop/wide::{wide}
+
+@[Link("ntdll")]
+lib ::LibWtopHolders
+  fun NtQueryInformationFile(file : Void*, status : Void*, info : Void*, length : UInt32, kind : UInt32) : Int32
+end
+
+lib ::LibWtopFiles
+  fun CreateFileW(path : UInt16*, access : Int32, share : Int32, security : Void*, disposition : Int32,
+                  flags : Int32, template : Void*) : Void*
+  fun CloseHandle(handle : Void*) : Int32
+  fun GetLastError : Int32
+end
+
+pub struct HoldersError
+  getter reason : String
+
+  def initialize(@reason : String)
+  end
+end
+
+impl Error for HoldersError
+  def message : String
+    @reason
+  end
+end
+
+# Enough to ask about a file, also one that nobody else may open.
+READ_ATTRIBUTES = 0x80
+SHARE_ALL       =    7
+OPEN_EXISTING   =    3
+# Without this flag a folder does not open.
+BACKUP_SEMANTICS =  0x02000000
+PIDS_USING_FILE  =      47_u32 # FileProcessIdsUsingFileInformation
+LENGTH_MISMATCH  = -1073741820 # STATUS_INFO_LENGTH_MISMATCH
+
+# The pids. Windows goes through every process for it, which takes some 50 ms.
+pub def holders(path : String) : Array(UInt64) | HoldersError
+  none = Pointer(Void).new(0_u64)
+  file = LibWtopFiles.CreateFileW(wide(path), READ_ATTRIBUTES, SHARE_ALL, none, OPEN_EXISTING, BACKUP_SEMANTICS, none)
+  if file.address == 0xFFFFFFFFFFFFFFFF_u64
+    case code = LibWtopFiles.GetLastError
+    when 2, 3, 123 then return HoldersError.new("there is no such file")
+    when 5         then return HoldersError.new("access denied")
+    else                return HoldersError.new("Windows error #{code}")
+    end
+  end
+  defer LibWtopFiles.CloseHandle(file)
+  status = Pointer(UInt64).malloc(2_u64)
+  size = 1_u32 << 14
+  4.times do
+    answer = Pointer(UInt64).malloc((size // 8_u32).to_u64)
+    result = LibWtopHolders.NtQueryInformationFile(file, status.as(Void*), answer.as(Void*), size, PIDS_USING_FILE)
+    if result == LENGTH_MISMATCH
+      size *= 4_u32
+      next
+    end
+    return HoldersError.new("this drive does not tell") if result < 0
+    pids = [] of UInt64
+    answer.as(Pointer(UInt32)).value.to_i32.times { |i| pids << answer[i + 1] }
+    return pids
+  end
+  HoldersError.new("too many use it")
+end

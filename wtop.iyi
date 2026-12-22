@@ -11,6 +11,7 @@ import wtop/sampling::{Sampler, Snapshot, ProcessRow}
 import wtop/sockets::{sockets}
 import wtop/winapi::{NativeError, EndError, end_process, process_details, shift_priority}
 import wtop/heap::{mark_alone, tidy}
+import wtop/holders::{HoldersError, holders}
 import wtop/monitor::{State}
 import wtop/services::{services}
 import wtop/settings::{load_settings, save_settings}
@@ -100,13 +101,21 @@ def shift_chosen(state : State) : Nil
 end
 
 # Asks Windows about the process whose details are open, once, and about the
-# sockets once a sample while they are shown; about the services now and
-# then.
+# sockets once a sample while they are shown; about the services and the file
+# looked for now and then.
 def describe(state : State) : Nil
   row = state.undescribed
   state.describe(row, process_details(row.pid, row.started)) if row.is_a?(ProcessRow)
   state.connect(sockets) if state.unconnected?
   state.serve(services) if state.unserved?
+  path = state.unheld
+  if path.is_a?(String)
+    found = holders(path)
+    case found
+    in Array(UInt64) then state.hold(path, found, "")
+    in HoldersError  then state.hold(path, [] of UInt64, found.message)
+    end
+  end
   nil
 end
 

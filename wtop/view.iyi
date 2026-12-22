@@ -37,7 +37,7 @@ KEYS = [
   {"r", "reverse the order"},
   {"g", "one line for each program"},
   {"e", "processes as a tree"},
-  {"f  /", "by name, service, pid or :port"},
+  {"f  /", "by name, service, pid, :port or C:\\file"},
   {"Enter", "details of the process"},
   {"x  Delete", "end it, after asking"},
   {"<  >", "lower or raise its priority"},
@@ -397,6 +397,7 @@ def process_panel(state : State, width : Int32, height : Int32, left : Int32, to
     lines << (index == state.cursor ? Palette.chosen(line) : line)
     index += 1
   end
+  lines << " " + paint(state.held_problem.empty? ? "nobody uses it" : state.held_problem, Palette.dim) if state.lines.empty? && !state.file.empty? && !state.editing
   place = state.lines.empty? ? 0 : state.cursor + 1
   panel(table_title(state), "#{place}/#{state.lines.size}", lines, width, height, Palette.processes)
 end
@@ -408,7 +409,8 @@ def table_title(state : State) : String
           in Grouping::Program then "programs"
           in Grouping::Tree    then "process tree"
           end
-  state.filter.empty? ? title : "#{title} ─ filter: #{plain(state.filter)}"
+  return title if state.filter.empty?
+  state.file.empty? ? "#{title} ─ filter: #{plain(state.filter)}" : "using #{plain(state.file)}"
 end
 
 def process_line(state : State, line : Line, columns : Array(Column)) : String
@@ -558,7 +560,7 @@ end
 # As many of the keys as fit.
 def keys_line(state : State, width : Int32) : String
   bindings = if state.editing
-               [{"enter", "keep"}, {"esc", "clear"}]
+               [{"enter", state.file.empty? ? "keep" : "who uses it"}, {"esc", "clear"}]
              elsif state.paused
                [{"[ ]", "back, forward"}, {"space", "return to now"}, {"↑↓", "select"}, {"enter", "details"}, {"q", "quit"}]
              else

@@ -1,0 +1,24 @@
+@[Unsafe("looks at the wide strings Windows is given")]
+module tests/holders_test
+
+import std/int
+import std/process::{Process}
+import std/text
+import wtop/holders::{HoldersError, holders}
+import wtop/wide::{narrow_until_zero, wide}
+
+test "a running program is used by the process that runs it" do
+  found = holders(Process.executable || "")
+  assert found.is_a?(Array(UInt64)) && found.includes?(Process.pid.to_u64)
+end
+
+test "a path in any script goes to Windows and comes back" do
+  ["", "C:\\a.txt", "C:\\klasör ğüşiİ\\微信🎮.txt"].each do |path|
+    assert_eq path, narrow_until_zero(wide(path), 100)
+  end
+end
+
+test "a file that is not there is said to be missing" do
+  found = holders("C:\\no\\such\\file")
+  assert_eq "there is no such file", found.is_a?(HoldersError) ? found.message : ""
+end

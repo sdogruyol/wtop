@@ -5,11 +5,23 @@ module wtop/wide
 
 import std/int
 
-# *text*, which is ASCII, as a zero-ended wide string.
+# *text* as a zero-ended wide string.
 pub def wide(text : String) : Pointer(UInt16)
+  # No character takes more units than it has bytes.
   units = Pointer(UInt16).malloc((text.bytesize + 1).to_u64)
-  text.bytesize.times { |i| units[i] = text.byte_at(i).to_u16 }
-  units[text.bytesize] = 0_u16
+  count = 0
+  text.each_char do |char|
+    code = char.ord
+    if code >= 0x10000
+      units[count] = (0xD800 + ((code - 0x10000) >> 10)).to_u16
+      units[count + 1] = (0xDC00 + ((code - 0x10000) & 0x3FF)).to_u16
+      count += 2
+    else
+      units[count] = code.to_u16
+      count += 1
+    end
+  end
+  units[count] = 0_u16
   units
 end
 
