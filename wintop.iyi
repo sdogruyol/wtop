@@ -13,7 +13,7 @@ import wintop/settings::{load_settings, save_settings}
 import wintop/view::{frame}
 import itui/src/tui::{KeyEvent, Terminal}
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 USAGE = <<-TEXT
   Usage: wintop [options]
