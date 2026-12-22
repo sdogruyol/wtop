@@ -668,6 +668,7 @@ pub class State
     memory = 0_u64
     io = 0.0
     gpu = 0.0
+    gpu_memory = 0_u64
     rows.each do |row|
       threads += row.threads
       handles += row.handles
@@ -675,11 +676,13 @@ pub class State
       memory += row.memory
       io += row.io
       gpu += row.gpu
+      gpu_memory += row.gpu_memory
     end
     first = rows[0]
     ProcessRow.new(
       pid: first.pid, name: first.name, threads: threads, cpu: cpu, memory: memory, started: first.started,
-      parent: first.parent, io: io, gpu: gpu > 100.0 ? 100.0 : gpu, handles: handles, priority: first.priority
+      parent: first.parent, io: io, gpu: gpu > 100.0 ? 100.0 : gpu, handles: handles, priority: first.priority,
+      gpu_memory: gpu_memory
     )
   end
 

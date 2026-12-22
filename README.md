@@ -41,7 +41,7 @@ iyi build --release wintop.iyi -o wintop.exe
 | `g` | one line for each program |
 | `e` | the processes as a tree |
 | `f` or `/` | filter by name, by pid, or by open port as `:8080` (`:` alone for any); `Enter` keeps it, `Esc` clears it |
-| `Enter` | details: path, command line, user, parent, ports, connections, CPU graph |
+| `Enter` | details: path, command line, user, parent, ports, connections, GPU memory, CPU graph |
 | `x` or `Delete` | end the process, or all of the program, after asking; unsaved work is lost |
 | `<` `>` | lower or raise the priority of the process, or of all of the program |
 | `Space` | hold the picture still |
@@ -64,6 +64,8 @@ The sorting, the view, the interval and the theme are kept in `%APPDATA%\wintop\
   driver does not tell is left out.
 - A GPU's power is in watts for NVIDIA's and for Intel's in the processor, and
   otherwise a percentage of the most it may draw.
+- A process's GPU memory is what it has there now, which may be less than what
+  Task Manager shows: its numbers can add up to more than the GPU has in use.
 - An integrated GPU's memory counts what it borrows from the machine's.
 - A GPU that nothing uses is not asked for its sensors, so that a laptop can
   turn it off.

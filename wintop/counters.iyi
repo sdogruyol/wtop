@@ -153,14 +153,17 @@ pub class CounterSet
   @engines : Pointer(Void)
   @dedicated : Pointer(Void)
   @shared : Pointer(Void)
+  @held : Pointer(Void)
+  @borrowed : Pointer(Void)
   @clock : Pointer(Void)
   @energy : Pointer(Void)
   @items : Pointer(UInt8)
   @capacity : UInt32
   @adapters : AdapterList
-  # Each process's share of the GPU it uses most, 0 to 100, as of the last
-  # reading.
+  # Each process's share of the GPU it uses most, 0 to 100, and its memory on
+  # all of them, as of the last reading.
   getter loads : Hash(UInt64, Float64)
+  getter memory : Hash(UInt64, UInt64)
   # The processor's speed as a percentage of its rated one, 0 if unknown.
   getter speed : Float64
   # What the processor draws, 0 if unknown.
@@ -173,12 +176,15 @@ pub class CounterSet
     @engines = none
     @dedicated = none
     @shared = none
+    @held = none
+    @borrowed = none
     @clock = none
     @energy = none
     @capacity = 1_u32 << 16
     @items = Pointer(UInt8).malloc(@capacity.to_u64)
     @adapters = AdapterList.new
     @loads = Hash(UInt64, Float64).new
+    @memory = Hash(UInt64, UInt64).new
     @speed = 0.0
     @watts = 0
     @gpus = [] of GpuInfo
@@ -188,6 +194,10 @@ pub class CounterSet
       @engines = counter("\\GPU Engine(*)\\Utilization Percentage")
       @dedicated = counter("\\GPU Adapter Memory(*)\\Dedicated Usage")
       @shared = counter("\\GPU Adapter Memory(*)\\Shared Usage")
+      # Not the dedicated and shared usage, which for some processes add up
+      # to more than the adapter has in use.
+      @held = counter("\\GPU Process Memory(*)\\Local Usage")
+      @borrowed = counter("\\GPU Process Memory(*)\\Non Local Usage")
       @clock = counter("\\Processor Information(_Total)\\% Processor Performance")
       @energy = counter("\\Energy Meter(*)\\Power")
     end
@@ -209,6 +219,15 @@ pub class CounterSet
       loads[pid] = reading.value if reading.value > (loads[pid]? || 0.0)
     end
     @loads = loads
+
+    memory = Hash(UInt64, UInt64).new
+    [@held, @borrowed].each do |kind|
+      values(kind).each do |reading|
+        pid = pid_of(reading.name)
+        memory[pid] = (memory[pid]? || 0_u64) + reading.value.to_u64
+      end
+    end
+    @memory = memory
 
     busy = adapter_loads(engines)
     dedicated = by_adapter(@dedicated)

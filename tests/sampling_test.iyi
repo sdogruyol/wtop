@@ -28,11 +28,12 @@ end
 
 test "a process's I/O is a rate, and its GPU load is its own" do
   before = {1_u64 => raw(1_u64, 7_u64, 0_u64, 1000_u64)}
-  rows = process_rows(before, [raw(1_u64, 7_u64, 0_u64, 5000_u64), raw(2_u64, 7_u64, 0_u64, 9_u64)], 800.0, 2.0, {2_u64 => 30.0})
+  rows = process_rows(before, [raw(1_u64, 7_u64, 0_u64, 5000_u64), raw(2_u64, 7_u64, 0_u64, 9_u64)], 800.0, 2.0, {2_u64 => 30.0}, {2_u64 => 77_u64})
   assert_eq 2000.0, rows[0].io
   assert_eq 0.0, rows[0].gpu
   assert_eq 0.0, rows[1].io
   assert_eq 30.0, rows[1].gpu
+  assert_eq [0_u64, 77_u64], [rows[0].gpu_memory, rows[1].gpu_memory]
 end
 
 test "a disk is busy while it is not idle, and a new one has done nothing" do

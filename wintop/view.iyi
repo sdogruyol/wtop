@@ -459,6 +459,7 @@ def details_panel(state : State, row : ProcessRow, width : Int32, height : Int32
   facts << "user #{plain(details.user)}" unless details.user.empty?
   facts << "by #{plain(parent)} (#{row.parent})" unless parent.empty?
   numbers = "#{row.threads} threads  #{row.handles} handles  priority #{priority_text(row.priority)}"
+  numbers += "  GPU memory #{size_text(row.gpu_memory)}" if row.gpu_memory > 0_u64
 
   lines = [
     fact("path", details.path, inner),
