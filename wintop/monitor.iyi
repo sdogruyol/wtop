@@ -3,66 +3,118 @@ module wintop/monitor
 
 import std/int
 import std/text
+import wintop/counters::{GpuInfo}
 import wintop/sampling::{Snapshot, ProcessRow}
 import itui/src/tui::{KeyEvent, KeyKind}
 
-# The process table's columns, in the order they stand.
+# What the process table can be sorted by, in the order the columns stand.
 pub enum SortKey : Int32
   Pid     = 0
   Name    = 1
   Threads = 2
   Memory  = 3
-  Cpu     = 4
+  Io      = 4
+  Gpu     = 5
+  Cpu     = 6
 end
 
+SORT_KEYS = [SortKey::Pid, SortKey::Name, SortKey::Threads, SortKey::Memory, SortKey::Io, SortKey::Gpu, SortKey::Cpu]
+
+INTERVALS = [250, 500, 1000, 2000, 5000]
+
+# The samples whose processes are kept, for the graph on each line, and the
+# longer run of samples the big graphs are drawn from.
+PAST    =   20
 HISTORY = 1024
 
-pub INTERVALS = [500, 1000, 2000, 5000]
+# What the graphs show of one sample.
+pub struct Point
+  getter cpu : Float64
+  getter memory : Float64
+  getter gpu : Float64
+  getter down : Float64
+  getter up : Float64
+
+  def initialize(@cpu : Float64, @memory : Float64, @gpu : Float64, @down : Float64, @up : Float64)
+  end
+end
+
+# A line of the table: what it shows, the processes behind it, and what is
+# drawn before the name.
+pub struct Line
+  getter row : ProcessRow
+  getter members : Array(ProcessRow)
+  getter branch : String
+
+  def initialize(@row : ProcessRow, @members : Array(ProcessRow), @branch : String = "")
+  end
+end
+
+# A column's heading on the screen, from one column to before another.
+pub struct Heading
+  getter key : SortKey
+  getter from : Int32
+  getter to : Int32
+
+  def initialize(@key : SortKey, @from : Int32, @to : Int32)
+  end
+end
+
+# Where the table lies on the screen, for the mouse and for scrolling: its
+# first row and column, counted from 1, and how many rows it has. The
+# headings are the row above.
+pub struct Place
+  getter left : Int32
+  getter top : Int32
+  getter page : Int32
+  getter headings : Array(Heading)
+
+  def initialize(@left : Int32, @top : Int32, @page : Int32, @headings : Array(Heading))
+  end
+end
 
 pub class State
-  getter snapshot : Snapshot
   getter cpu_name : String
-  getter cpu_history : Array(Float64)
-  getter memory_history : Array(Float64)
-  # The processes the filter lets through, in the table's order.
-  getter rows : Array(ProcessRow)
+  # The table's lines, sorted and filtered.
+  getter lines : Array(Line)
   getter sort : SortKey
   getter ascending : Bool
   getter filter : String
   getter editing : Bool
+  getter helping : Bool
   getter cursor : Int32
-  # The first row the table shows, and how many it can.
+  # The first line the table shows.
   getter offset : Int32
-  getter page : Int32
-  # The process the person is asked about ending, as it was when they asked.
-  getter doomed : ProcessRow?
+  # The processes the person is asked about ending, as they were then.
+  getter doomed : Array(ProcessRow)
   # What came of it, until the next key.
   getter notice : String
-  @confirmed : ProcessRow?
+  @confirmed : Array(ProcessRow)
   @interval : Int32
-  # Where the table's first row is on the screen, for the mouse.
-  @table_top : Int32
-  # The process the cursor stays on while the table moves under it; nil
-  # until the cursor is moved, and the cursor then keeps its row.
-  @followed : UInt64?
+  @place : Place
+  # What the cursor stays on while the table moves under it; nil until the
+  # cursor is moved, and the cursor then keeps its row.
+  @followed : ProcessRow?
+  @past : Array(Snapshot)
+  @points : Array(Point)
 
-  def initialize(@snapshot : Snapshot, @cpu_name : String)
-    @cpu_history = [] of Float64
-    @memory_history = [] of Float64
-    @rows = [] of ProcessRow
+  def initialize(snapshot : Snapshot, @cpu_name : String)
+    @lines = [] of Line
     @sort = SortKey::Cpu
     @ascending = false
     @filter = ""
     @editing = false
+    @helping = false
     @cursor = 0
     @offset = 0
-    @page = 1
-    @interval = 1
-    @table_top = 0
-    @followed = nil
-    @doomed = nil
+    @doomed = [] of ProcessRow
     @notice = ""
-    @confirmed = nil
+    @confirmed = [] of ProcessRow
+    @interval = 2
+    @place = Place.new(1, 1, 1, [] of Heading)
+    @followed = nil
+    @past = [snapshot]
+    @points = [] of Point
     arrange
   end
 
@@ -70,27 +122,71 @@ pub class State
     INTERVALS[@interval]
   end
 
+  def page : Int32
+    @place.page
+  end
+
+  def snapshot : Snapshot
+    @past[@past.size - 1]
+  end
+
+  # The graphs' last points, *count* at most.
+  def points(count : Int32) : Array(Point)
+    first = @points.size - count
+    first = 0 if first < 0
+    @points[first, @points.size - first]
+  end
+
+  # A line's share of the processor in the last *count* samples, oldest first.
+  def trail(line : Line, count : Int32) : Array(Float64)
+    values = [] of Float64
+    index = @past.size - count
+    index = 0 if index < 0
+    while index < @past.size
+      sum = 0.0
+      @past[index].processes.each { |row| sum += row.cpu if of_line?(line, row) }
+      values << sum
+      index += 1
+    end
+    values
+  end
+
+  private def of_line?(line : Line, row : ProcessRow) : Bool
+    row.same?(line.row)
+  end
+
   def update(snapshot : Snapshot) : Nil
-    @snapshot = snapshot
-    remember(@cpu_history, snapshot.cpu)
+    @past << snapshot
+    @past.shift if @past.size > PAST
     memory = snapshot.memory
-    remember(@memory_history, memory.total == 0_u64 ? 0.0 : memory.used.to_f64 * 100.0 / memory.total.to_f64)
+    gpu = snapshot.gpu
+    @points << Point.new(
+      cpu: snapshot.cpu,
+      memory: memory.total == 0_u64 ? 0.0 : memory.used.to_f64 * 100.0 / memory.total.to_f64,
+      gpu: gpu.is_a?(GpuInfo) ? gpu.load : 0.0,
+      down: snapshot.network.down,
+      up: snapshot.network.up
+    )
+    @points.shift if @points.size > HISTORY
     arrange
   end
 
-  # Told by the view how the table lies: its first row on the screen,
-  # counted from 1, and how many rows it has.
-  def table_at(top : Int32, page : Int32) : Nil
-    @table_top = top
-    @page = page < 1 ? 1 : page
+  # Told by the view.
+  def table_at(place : Place) : Nil
+    @place = place
     scroll
   end
 
-  # The process to end, once, after the person said yes.
-  def take_confirmed : ProcessRow?
-    row = @confirmed
-    @confirmed = nil
-    row
+  # The line the cursor is on.
+  def current : Line?
+    @lines[@cursor]?
+  end
+
+  # The processes to end, once, after the person said yes.
+  def take_confirmed : Array(ProcessRow)
+    rows = @confirmed
+    @confirmed = [] of ProcessRow
+    rows
   end
 
   def tell(notice : String) : Nil
@@ -100,18 +196,21 @@ pub class State
   # Answers false when the key ends the program.
   def press(key : KeyEvent) : Bool
     return false if key.is_ctrl_c?
-    doomed = @doomed
-    if doomed.is_a?(ProcessRow)
+    if !@doomed.empty?
       # Only y is a yes. The mouse is no answer: letting go of a button is
       # an event too.
       return true if key.is_mouse?
-      @confirmed = doomed if key.kind == KeyKind::Char && key.text.downcase == "y"
-      @doomed = nil
+      @confirmed = @doomed if key.kind == KeyKind::Char && key.text.downcase == "y"
+      @doomed = [] of ProcessRow
       return true
     end
-    @notice = "" unless key.is_mouse?
     if key.is_mouse?
-      point(key)
+      point(key) unless @helping
+      return true
+    end
+    @notice = ""
+    if @helping
+      @helping = false
     elsif @editing
       edit(key)
     elsif key.kind == KeyKind::Char
@@ -134,13 +233,14 @@ pub class State
     when "p"      then sort_on(SortKey::Pid)
     when "n"      then sort_on(SortKey::Name)
     when "t"      then sort_on(SortKey::Threads)
+    when "i"      then sort_on(SortKey::Io)
+    when "u"      then sort_on(SortKey::Gpu)
+    when "r"      then reverse
     when "f", "/" then @editing = true
     when "x"      then ask
+    when "?"      then @helping = true
     when "+", "=" then @interval += 1 if @interval < INTERVALS.size - 1
     when "-"      then @interval -= 1 if @interval > 0
-    when "r"
-      @ascending = !@ascending
-      arrange
     end
     true
   end
@@ -149,20 +249,21 @@ pub class State
     case key.kind
     when KeyKind::Up       then go(@cursor - 1)
     when KeyKind::Down     then go(@cursor + 1)
-    when KeyKind::PageUp   then go(@cursor - @page)
-    when KeyKind::PageDown then go(@cursor + @page)
-    when KeyKind::End      then go(@rows.size - 1)
+    when KeyKind::PageUp   then go(@cursor - page)
+    when KeyKind::PageDown then go(@cursor + page)
+    when KeyKind::End      then go(@lines.size - 1)
     when KeyKind::Left     then sort_by(-1)
     when KeyKind::Right    then sort_by(1)
     when KeyKind::Home     then top
-    when KeyKind::Escape   then search("")
     when KeyKind::Delete   then ask
+    when KeyKind::Escape   then search("")
     end
     nil
   end
 
   private def ask : Nil
-    @doomed = @rows[@cursor] unless @rows.empty?
+    line = current
+    @doomed = line.members if line.is_a?(Line)
     nil
   end
 
@@ -171,9 +272,16 @@ pub class State
       go(@cursor - 3)
     elsif key.is_wheel_down?
       go(@cursor + 3)
-    elsif key.is_click?
-      row = key.mouse.y - @table_top
-      go(@offset + row) if row >= 0 && row < @page && @offset + row < @rows.size
+    elsif key.is_click? && key.mouse.x >= @place.left
+      row = key.mouse.y - @place.top
+      if row == -1
+        @place.headings.each do |heading|
+          next if key.mouse.x < heading.from || key.mouse.x >= heading.to
+          heading.key == @sort ? reverse : sort_on(heading.key)
+        end
+      elsif row >= 0 && row < page && @offset + row < @lines.size
+        go(@offset + row)
+      end
     end
     nil
   end
@@ -198,15 +306,15 @@ pub class State
     end
   end
 
-  # The cursor on row *index*, and from now on on that process.
+  # The cursor on line *index*, and from now on on what is there.
   private def go(index : Int32) : Nil
-    return if @rows.empty?
-    @cursor = index < 0 ? 0 : (index >= @rows.size ? @rows.size - 1 : index)
-    @followed = @rows[@cursor].pid
+    return if @lines.empty?
+    @cursor = index < 0 ? 0 : (index >= @lines.size ? @lines.size - 1 : index)
+    @followed = @lines[@cursor].row
     scroll
   end
 
-  # The cursor on the first row, whichever process that is.
+  # The cursor on the first line, whatever that is.
   private def top : Nil
     @cursor = 0
     @followed = nil
@@ -221,8 +329,7 @@ pub class State
   end
 
   private def sort_by(step : Int32) : Nil
-    keys = [SortKey::Pid, SortKey::Name, SortKey::Threads, SortKey::Memory, SortKey::Cpu]
-    sort_on(keys[(@sort.value + step + keys.size) % keys.size])
+    sort_on(SORT_KEYS[(@sort.value + step + SORT_KEYS.size) % SORT_KEYS.size])
   end
 
   # A new column starts with what is worth seeing first: the most of a
@@ -234,47 +341,72 @@ pub class State
     arrange
   end
 
+  private def reverse : Nil
+    @ascending = !@ascending
+    arrange
+  end
+
   private def arrange : Nil
     wanted = @filter.downcase
-    rows = @snapshot.processes.select do |row|
-      wanted.empty? || row.name.downcase.includes?(wanted) || row.pid.to_s.starts_with?(wanted)
+    rows = snapshot.processes
+    if !wanted.empty?
+      rows = rows.select { |row| row.name.downcase.includes?(wanted) || row.pid.to_s.starts_with?(wanted) }
     end
-    sign = @ascending ? 1 : -1
-    rows.sort_in_place do |a, b|
-      order = compare(a, b) * sign
-      # Equal rows keep one order between samples.
-      order != 0 ? order : (a.pid < b.pid ? -1 : (a.pid > b.pid ? 1 : 0))
-    end
-    @rows = rows
+    lines = [] of Line
+    rows.each { |row| lines << Line.new(row, [row]) }
+    order(lines)
+    @lines = lines
     settle
   end
 
-  private def compare(a : ProcessRow, b : ProcessRow) : Int32
+  private def order(lines : Array(Line)) : Nil
+    sign = @ascending ? 1 : -1
+    if @sort == SortKey::Name
+      lines.sort_in_place do |a, b|
+        left = a.row.name.downcase
+        right = b.row.name.downcase
+        left == right ? by_pid(a, b) : (left < right ? -sign : sign)
+      end
+    else
+      lines.sort_in_place do |a, b|
+        left = measure(a.row)
+        right = measure(b.row)
+        # Equal lines keep one order between samples.
+        left == right ? by_pid(a, b) : (left < right ? -sign : sign)
+      end
+    end
+    nil
+  end
+
+  private def by_pid(a : Line, b : Line) : Int32
+    a.row.pid < b.row.pid ? -1 : (a.row.pid > b.row.pid ? 1 : 0)
+  end
+
+  private def measure(row : ProcessRow) : Float64
     case @sort
-    in SortKey::Pid     then a.pid < b.pid ? -1 : (a.pid > b.pid ? 1 : 0)
-    in SortKey::Threads then a.threads < b.threads ? -1 : (a.threads > b.threads ? 1 : 0)
-    in SortKey::Cpu     then a.cpu < b.cpu ? -1 : (a.cpu > b.cpu ? 1 : 0)
-    in SortKey::Memory  then a.memory < b.memory ? -1 : (a.memory > b.memory ? 1 : 0)
-    in SortKey::Name
-      left = a.name.downcase
-      right = b.name.downcase
-      left == right ? 0 : (left < right ? -1 : 1)
+    in SortKey::Pid     then row.pid.to_f64
+    in SortKey::Threads then row.threads.to_f64
+    in SortKey::Memory  then row.memory.to_f64
+    in SortKey::Io      then row.io
+    in SortKey::Gpu     then row.gpu
+    in SortKey::Cpu     then row.cpu
+    in SortKey::Name    then 0.0
     end
   end
 
-  # The cursor where its process went, or where it was if that ended.
+  # The cursor where what it follows went, or where it was if that ended.
   private def settle : Nil
-    pid = @followed
-    if pid.is_a?(UInt64)
+    wanted = @followed
+    if wanted.is_a?(ProcessRow)
       found = nil
-      @rows.each_with_index { |row, i| found = i if row.pid == pid }
+      @lines.each_with_index { |line, i| found = i if of_line?(line, wanted) }
       if found.is_a?(Int32)
         @cursor = found
       else
         @followed = nil
       end
     end
-    @cursor = @rows.size - 1 if @cursor >= @rows.size
+    @cursor = @lines.size - 1 if @cursor >= @lines.size
     @cursor = 0 if @cursor < 0
     scroll
   end
@@ -282,16 +414,10 @@ pub class State
   # As little scrolling as keeps the cursor in sight.
   private def scroll : Nil
     @offset = @cursor if @cursor < @offset
-    @offset = @cursor - @page + 1 if @cursor >= @offset + @page
-    last = @rows.size - @page
+    @offset = @cursor - page + 1 if @cursor >= @offset + page
+    last = @lines.size - page
     @offset = last if @offset > last
     @offset = 0 if @offset < 0
-    nil
-  end
-
-  private def remember(history : Array(Float64), value : Float64) : Nil
-    history << value
-    history.shift if history.size > HISTORY
     nil
   end
 end

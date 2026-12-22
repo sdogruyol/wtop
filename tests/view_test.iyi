@@ -1,0 +1,76 @@
+module tests/view_test
+
+import itui/src/tui::{Ansi, KeyEvent}
+import wintop/counters::{GpuInfo}
+import wintop/monitor::{State}
+import wintop/sampling::{DiskRow, NetworkRow, ProcessRow, Snapshot}
+import wintop/view::{frame}
+import wintop/winapi::{MemoryInfo}
+
+GIB = 1_u64 << 30
+
+def machine(cores : Int32, disks : Int32, gpu : Bool) : Snapshot
+  rows = [] of ProcessRow
+  # Each the child of the one before, which makes the deepest tree there is.
+  80.times do |i|
+    rows << ProcessRow.new(
+      pid: (i + 1).to_u64 * 4_u64, name: "a_rather_long_process_name_#{i % 9}.exe", threads: 999, cpu: 100.0,
+      memory: GIB * 1000_u64, started: i.to_u64, parent: i.to_u64 * 4_u64, io: 1.0e15, gpu: 100.0
+    )
+  end
+  loads = [] of Float64
+  cores.times { loads << 100.0 }
+  drives = [] of DiskRow
+  disks.times { drives << DiskRow.new("C", GIB, 0_u64, 9.9e14, 9.9e14, 100.0) }
+  Snapshot.new(
+    time: 0_u64, uptime: 9_999_999_u64, cpu: 100.0, mhz: 5800, cores: loads,
+    memory: MemoryInfo.new(GIB * 1024_u64, 0_u64, GIB * 1000_u64, GIB * 1000_u64, GIB * 1000_u64), processes: rows,
+    disks: drives, network: NetworkRow.new("An adapter with quite a long name", 9.9e14, 9.9e14),
+    gpu: gpu ? GpuInfo.new("A graphics card with a long name", 100.0, GIB * 1000_u64, GIB * 1000_u64, 100, 600) : nil
+  )
+end
+
+SIZES = [{50, 14}, {83, 20}, {84, 14}, {84, 24}, {100, 30}, {137, 41}, {240, 70}, {40, 10}, {10, 3}]
+
+# Every size with every way of looking, each line as wide as the terminal.
+def holds(cores : Int32, disks : Int32, gpu : Bool) : Nil
+  taken = machine(cores, disks, gpu)
+  ["", "x", "fname", "f", "?", "ne\e[F"].each do |keys|
+    state = State.new(taken, "A processor with quite a long name indeed @ 3.00GHz")
+    state.update(taken)
+    KeyEvent.parse_all(keys).each { |key| state.press(key) }
+    SIZES.each do |size|
+      lines = frame(state, size[0], size[1])
+      assert_eq size[1], lines.size, "#{size} after #{keys.inspect}"
+      lines.each_with_index do |line, i|
+        assert_eq size[0], Ansi.visible_width(line), "line #{i} of #{size} after #{keys.inspect}: #{Ansi.strip(line)}"
+      end
+    end
+  end
+end
+
+test "every frame is the terminal's size: one core, no disk, no GPU" do
+  holds(1, 0, false)
+end
+
+test "every frame is the terminal's size: 16 cores, a disk, a GPU" do
+  holds(16, 1, true)
+end
+
+test "every frame is the terminal's size: 128 cores, 12 disks, a GPU" do
+  holds(128, 12, true)
+end
+
+def text(columns : Int32, rows : Int32) : String
+  frame(State.new(machine(4, 1, true), "CPU"), columns, rows).map { |line| Ansi.strip(line) }.join("\n")
+end
+
+test "a narrow terminal keeps the memory, on the first line" do
+  assert text(120, 30).includes?("─ memory ")
+  assert !text(80, 24).includes?("─ memory ")
+  assert text(80, 24).includes?("memory 100.0%")
+end
+
+test "the GPU, disk and network panels show where there is room" do
+  ["─ gpu ", "─ disks ", "─ network "].each { |title| assert text(120, 30).includes?(title), title }
+end

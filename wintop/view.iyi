@@ -1,17 +1,36 @@
-# The frame: the processor above, memory and processes below, the keys last.
+# The frame: the processor above, the other resources and the processes
+# below, the keys last.
 module wintop/view
 
 import std/int
 import std/float
 import std/format::{sprintf}
 import std/text
+import wintop/counters::{GpuInfo}
 import wintop/drawing::*
-import wintop/sampling::{ProcessRow}
-import wintop/monitor::{State, SortKey}
-import itui/src/tui::{HelpBar, KeyBinding, Style, Table, TableColumn, Ansi}
+import wintop/monitor::{Heading, Line, Place, State, SortKey}
+import wintop/sampling::{DiskRow}
+import itui/src/tui::{Ansi, Color, HelpBar, KeyBinding}
 
-pub MIN_COLUMNS = 60
-pub MIN_ROWS    = 16
+pub MIN_COLUMNS = 50
+pub MIN_ROWS    = 14
+
+# The narrowest terminal with room for the panels beside the processes.
+SIDE_FROM = 84
+
+KEYS = [
+  {"↑ ↓  j k", "move"},
+  {"PgUp PgDn Home End", "move further"},
+  {"← →", "sort by the column beside"},
+  {"c m i u", "sort by CPU, memory, I/O, GPU"},
+  {"p n t", "sort by pid, name, threads"},
+  {"r", "reverse the order"},
+  {"f  /", "filter by name or pid"},
+  {"x  Delete", "end it, after asking"},
+  {"+ -", "sample less or more often"},
+  {"Esc", "leave the filter"},
+  {"q  Ctrl-C", "quit"},
+]
 
 # The frame for a terminal of *columns* by *rows*: that many lines, each
 # that wide.
@@ -21,20 +40,22 @@ pub def frame(state : State, columns : Int32, rows : Int32) : Array(String)
     (rows - 1).times { lines << " " * columns }
     return lines
   end
+  return help(columns, rows) if state.helping
 
-  top = rows * 35 // 100
-  top = 7 if top < 7
+  top = rows * 33 // 100
+  top = 6 if top < 6
   bottom = rows - top - 1
-  side = columns * 30 // 100
-  side = 26 if side < 26
-  side = 44 if side > 44
+  side = 0
+  if columns >= SIDE_FROM
+    side = columns * 30 // 100
+    side = 32 if side < 32
+    side = 48 if side > 48
+  end
 
   lines = cpu_panel(state, columns, top)
-  memory = memory_panel(state, side, bottom)
-  # The border, the table's header and its rule come before the first row.
-  state.table_at(top + 4, bottom - 4)
-  processes = process_panel(state, columns - side, bottom)
-  bottom.times { |i| lines << memory[i] + processes[i] }
+  left = side == 0 ? [] of String : side_panels(state, side, bottom)
+  right = process_panel(state, columns - side, bottom, side + 1, top + 1)
+  bottom.times { |i| lines << (side == 0 ? right[i] : left[i] + right[i]) }
   lines << footer(state, columns)
   lines
 end
@@ -54,11 +75,42 @@ pub def size_text(bytes : UInt64) : String
   end
 end
 
+# Bytes a second in five columns at most.
+pub def rate_text(rate : Float64) : String
+  return "0" if rate < 1.0
+  units = ["B", "K", "M", "G", "T"]
+  value = rate
+  unit = 0
+  # Rounded up, 1023.6 K would be a column too wide.
+  while value >= 999.5 && unit < units.size - 1
+    value /= 1024.0
+    unit += 1
+  end
+  value < 9.95 && unit > 0 ? sprintf("%.1f", value) + units[unit] : "#{value.round.to_i}#{units[unit]}"
+end
+
 pub def uptime_text(seconds : UInt64) : String
   days = seconds // 86400_u64
   clock = sprintf("%02d:%02d:%02d", (seconds // 3600_u64 % 24_u64).to_i32, (seconds // 60_u64 % 60_u64).to_i32, (seconds % 60_u64).to_i32)
   days > 0_u64 ? "#{days}d #{clock}" : clock
 end
+
+def part(some : UInt64, all : UInt64) : Float64
+  all == 0_u64 ? 0.0 : some.to_f64 * 100.0 / all.to_f64
+end
+
+def right(text : String, width : Int32) : String
+  Ansi.pad_visible(text, width, :right)
+end
+
+# A name without control characters, which would move the cursor.
+def plain(name : String) : String
+  String.build do |io|
+    name.each_char { |char| io << (char < ' ' || char == '\u{7F}' ? '?' : char) }
+  end
+end
+
+# ---- the processor
 
 def cpu_panel(state : State, width : Int32, height : Int32) : Array(String)
   snapshot = state.snapshot
@@ -66,13 +118,19 @@ def cpu_panel(state : State, width : Int32, height : Int32) : Array(String)
   tall = height - 2
   cores = core_lines(snapshot.cores, tall, inner // 2)
   side = cores.empty? ? 0 : Ansi.visible_width(cores[0]) + 1
-  # The first row is the total; the graph has the rest.
-  plot = graph(state.cpu_history, inner - side, tall - 1)
+  room = inner - side
+  loads = state.points(room * 2).map { |point| point.cpu }
+  plot = graph(loads, room, tall - 1)
 
-  total = paint("total ", Palette.dim) + paint("#{percent(snapshot.cpu)}%", Palette.load(snapshot.cpu), true)
+  memory = snapshot.memory
+  total = paint("#{percent(snapshot.cpu)}%", Palette.load(snapshot.cpu), true)
+  total += paint(sprintf("  %.2f GHz", snapshot.mhz.to_f64 / 1000.0), Palette.dim) if snapshot.mhz > 0
+  rest = "#{snapshot.processes.size} processes"
+  # Without the panels beside the table this is where memory is shown.
+  rest = "memory #{percent(part(memory.used, memory.total))}%" if width < SIDE_FROM
   lines = [] of String
   tall.times do |i|
-    left = i == 0 ? spread(total, "", inner - side) : plot[i - 1]
+    left = i == 0 ? spread(total, paint(rest, Palette.dim), room) : plot[i - 1]
     lines << left + (side == 0 ? "" : " " + cores[i])
   end
   note = "up #{uptime_text(snapshot.uptime)} ─ #{state.interval} ms"
@@ -98,7 +156,7 @@ def core_lines(cores : Array(Float64), tall : Int32, room : Int32) : Array(Strin
           load = cores[index]
           io << paint(fit("C#{index}", 4), Palette.dim)
           io << meter(load, bar) << " " if bar > 0
-          io << paint(Ansi.pad_visible("#{load.round.to_i}%", 4, :right), Palette.load(load)) << "  "
+          io << paint(right("#{load.round.to_i}%", 4), Palette.load(load)) << "  "
         else
           io << " " * cell
         end
@@ -108,95 +166,206 @@ def core_lines(cores : Array(Float64), tall : Int32, room : Int32) : Array(Strin
   lines
 end
 
+# ---- beside the processes
+
+# Memory and the network always, the GPU and the disks where there is room;
+# the rows left over go to the two graphs.
+def side_panels(state : State, width : Int32, height : Int32) : Array(String)
+  snapshot = state.snapshot
+  gpu = snapshot.gpu
+  memory = 5
+  rest = height - memory
+  network = rest >= 4 ? 4 : 0
+  rest -= network
+  graphics = gpu.is_a?(GpuInfo) && rest >= 5 ? 5 : 0
+  rest -= graphics
+  drives = rest >= 3 && !snapshot.disks.empty? ? snapshot.disks.size + 2 : 0
+  drives = rest if drives > rest
+  rest -= drives
+  extra = network == 0 ? rest : (rest >= 4 ? rest // 2 : 0)
+  memory += extra
+  network += rest - extra if network > 0
+
+  lines = memory_panel(state, width, memory)
+  gpu_panel(gpu, width, graphics).each { |line| lines << line } if gpu.is_a?(GpuInfo) && graphics > 0
+  disk_panel(snapshot.disks, width, drives).each { |line| lines << line } if drives > 0
+  network_panel(state, width, network).each { |line| lines << line } if network > 0
+  lines
+end
+
+# "used ■■■■■■  78%  24.6 GiB" in *width* columns.
+def gauge(label : String, load : Float64, value : String, width : Int32) : String
+  bar = width - 7 - 5 - 10
+  paint(fit(label, 7), Palette.dim) + meter(load, bar) + paint(right("#{load.round.to_i}%", 5), Palette.load(load)) + right(value, 10)
+end
+
 def memory_panel(state : State, width : Int32, height : Int32) : Array(String)
   memory = state.snapshot.memory
   inner = width - 2
-  used = part(memory.used, memory.total)
-  commit = part(memory.commit, memory.commit_limit)
-
-  lines = [] of String
-  lines << spread(paint("used", Palette.dim), paint(size_text(memory.used), Palette.text), inner)
-  lines << gauge(used, inner)
-  lines << spread(paint("available", Palette.dim), size_text(memory.available), inner)
-  lines << spread(paint("cached", Palette.dim), size_text(memory.cached), inner)
-  committed = "#{size_text(memory.commit)} / #{size_text(memory.commit_limit)}"
-  # A narrow panel has no room for the limit; the gauge below still shows it.
-  committed = size_text(memory.commit) if committed.size + 7 > inner
-  lines << spread(paint("commit", Palette.dim), committed, inner)
-  lines << gauge(commit, inner)
-  graph(state.memory_history, inner, height - 2 - lines.size).each { |row| lines << row }
+  lines = [
+    gauge("used", part(memory.used, memory.total), size_text(memory.used), inner),
+    gauge("commit", part(memory.commit, memory.commit_limit), size_text(memory.commit), inner),
+    spread(paint("cached ", Palette.dim) + size_text(memory.cached), paint("free ", Palette.dim) + size_text(memory.available), inner),
+  ]
+  history = state.points(inner * 2).map { |point| point.memory }
+  graph(history, inner, height - 2 - lines.size).each { |row| lines << row }
   panel("memory", size_text(memory.total), lines, width, height, Palette.memory)
 end
 
-def part(some : UInt64, all : UInt64) : Float64
-  all == 0_u64 ? 0.0 : some.to_f64 * 100.0 / all.to_f64
-end
-
-def gauge(load : Float64, width : Int32) : String
-  meter(load, width - 5) + paint(Ansi.pad_visible("#{load.round.to_i}%", 5, :right), Palette.load(load))
-end
-
-def process_panel(state : State, width : Int32, height : Int32) : Array(String)
+def gpu_panel(gpu : GpuInfo, width : Int32, height : Int32) : Array(String)
   inner = width - 2
-  # The table puts two columns before a row and one between two cells.
-  name = inner - 2 - 4 - 7 - 7 - 10 - 6
-  columns = [
-    TableColumn.new(heading(state, "PID", SortKey::Pid), 7, :right),
-    TableColumn.new(heading(state, "Name", SortKey::Name), name),
-    TableColumn.new(heading(state, "Thr", SortKey::Threads), 7, :right),
-    TableColumn.new(heading(state, "Memory", SortKey::Memory), 10, :right),
-    TableColumn.new(heading(state, "CPU%", SortKey::Cpu), 6, :right),
+  heat = gpu.temperature > 0 ? "#{gpu.temperature} °C" : ""
+  power = gpu.watts > 0 ? "#{gpu.watts} W" : ""
+  lines = [
+    gauge("load", gpu.load, "", inner),
+    gauge("memory", part(gpu.memory_used, gpu.memory_total), size_text(gpu.memory_used), inner),
+    spread(paint(heat, Palette.dim), paint(power, Palette.dim), inner),
   ]
-  cells = [] of Array(String)
-  last = state.offset + state.page
-  last = state.rows.size if last > state.rows.size
+  panel("gpu", gpu.name, lines, width, height, Palette.gpu)
+end
+
+# A drive a line: how full it is and what moves. Its name turns yellow when
+# it is kept busy.
+def disk_panel(disks : Array(DiskRow), width : Int32, height : Int32) : Array(String)
+  inner = width - 2
+  busiest = 0.0
+  disks.each { |disk| busiest = disk.busy if disk.busy > busiest }
+  lines = disks.map do |disk|
+    full = part(disk.total - disk.free, disk.total)
+    moved = " r #{rate_text(disk.read)}"
+    moved = fit(moved, 8) + fit(" w #{rate_text(disk.written)}", 8)
+    letter = paint(fit("#{disk.letter}:", 3), disk.busy >= 80.0 ? Palette.warning : Palette.dim)
+    letter + meter(full, inner - 3 - 5 - 16) + paint(right("#{full.round.to_i}%", 5), Palette.load(full)) + paint(moved, Palette.text)
+  end
+  panel("disks", "#{busiest.round.to_i}% busy", lines, width, height, Palette.disks)
+end
+
+def network_panel(state : State, width : Int32, height : Int32) : Array(String)
+  network = state.snapshot.network
+  inner = width - 2
+  points = state.points(inner * 2)
+  down = points.map { |point| point.down }
+  up = points.map { |point| point.up }
+  tall = height - 2 - 2
+  # Uploads get half the rows once there are two to share.
+  below = tall // 2
+  # A graph is as tall as the most it shows, and 10 KiB/s at least.
+  lines = [spread(paint("▼ down", Palette.network), "#{rate_text(network.down)}/s", inner)]
+  strokes(scaled(down, 10240.0), inner, tall - below).each { |row| lines << paint(row, Palette.network) }
+  lines << spread(paint("▲ up", Palette.sent), "#{rate_text(network.up)}/s", inner)
+  strokes(scaled(up, 10240.0), inner, below).each { |row| lines << paint(row, Palette.sent) }
+  panel("network", plain(network.name), lines, width, height, Palette.network)
+end
+
+# ---- the processes
+
+struct Column
+  # Nil is the little graph.
+  getter key : SortKey?
+  getter title : String
+  getter width : Int32
+
+  def initialize(@key : SortKey?, @title : String, @width : Int32)
+  end
+end
+
+# The columns that fit, a space between two. The name has what is left.
+def table_columns(inner : Int32, gpu : Bool) : Array(Column)
+  columns = [Column.new(SortKey::Pid, "PID", 6), Column.new(SortKey::Name, "Name", 0)]
+  columns << Column.new(nil, "", 6) if inner >= 66
+  columns << Column.new(SortKey::Threads, "Thr", 5) if inner >= 80
+  columns << Column.new(SortKey::Memory, "Memory", 9)
+  columns << Column.new(SortKey::Io, "I/O", 6) if inner >= 58
+  columns << Column.new(SortKey::Gpu, "GPU%", 6) if gpu && inner >= 72
+  columns << Column.new(SortKey::Cpu, "CPU%", 6)
+  taken = columns.size - 1
+  columns.each { |column| taken += column.width }
+  columns.map { |column| column.key == SortKey::Name ? Column.new(column.key, column.title, inner - taken) : column }
+end
+
+def process_panel(state : State, width : Int32, height : Int32, left : Int32, top : Int32) : Array(String)
+  inner = width - 2
+  columns = table_columns(inner, state.snapshot.gpu.is_a?(GpuInfo))
+
+  headings = [] of Heading
+  titles = [] of String
+  at = left + 1
+  columns.each do |column|
+    key = column.key
+    title = column.title
+    if key.is_a?(SortKey)
+      headings << Heading.new(key, at, at + column.width + 1)
+      title += state.ascending ? "▲" : "▼" if key == state.sort
+    end
+    title = key == SortKey::Name ? fit(title, column.width) : right(title, column.width)
+    titles << paint(title, key == state.sort ? Palette.text : Palette.dim, true)
+    at += column.width + 1
+  end
+  # The border and the headings come before the first line.
+  state.table_at(Place.new(left, top + 2, height - 3, headings))
+
+  lines = [titles.join(" ")]
   index = state.offset
-  while index < last
-    cells << process_cells(state.rows[index])
+  while index < state.lines.size && index < state.offset + state.page
+    line = process_line(state, state.lines[index], columns)
+    lines << (index == state.cursor ? highlight(line, Palette.processes) : line)
     index += 1
   end
-  table = Table.new(
-    columns, cells, state.cursor - state.offset,
-    Style.new_style.bold.foreground(Palette.dim),
-    Style.new_style.bold.foreground(Palette.text).background(Palette.processes),
-    Style.new_style.foreground(Palette.text),
-    " "
-  )
-  lines = table.render(true, state.page).split('\n')
+  place = state.lines.empty? ? 0 : state.cursor + 1
+  panel(table_title(state), "#{place}/#{state.lines.size}", lines, width, height, Palette.processes)
+end
 
-  title = "processes"
-  if state.editing
-    title = "filter: #{state.filter}▏"
-  elsif !state.filter.empty?
-    title = "processes ─ filter: #{state.filter}"
+def table_title(state : State) : String
+  return "filter: #{state.filter}▏" if state.editing
+  state.filter.empty? ? "processes" : "processes ─ filter: #{state.filter}"
+end
+
+def process_line(state : State, line : Line, columns : Array(Column)) : String
+  row = line.row
+  cells = columns.map do |column|
+    width = column.width
+    case column.key
+    in Nil              then little_graph(state.trail(line, width * 2), width)
+    in SortKey::Pid     then paint(right(line.members.size > 1 ? "" : row.pid.to_s, width), Palette.dim)
+    in SortKey::Name    then name_cell(line, width)
+    in SortKey::Threads then paint(right(row.threads.to_s, width), Palette.dim)
+    in SortKey::Memory  then right(size_text(row.memory), width)
+    in SortKey::Io      then quiet(rate_text(row.io), row.io < 1.0, width)
+    in SortKey::Gpu     then quiet(percent(row.gpu), row.gpu < 0.05, width)
+    in SortKey::Cpu
+      # A quarter of the machine is a lot for one process.
+      row.cpu < 0.05 ? quiet("0.0", true, width) : paint(right(percent(row.cpu), width), Palette.load(row.cpu * 4.0))
+    end
   end
-  place = state.rows.empty? ? 0 : state.cursor + 1
-  panel(title, "#{place}/#{state.rows.size}", lines, width, height, Palette.processes)
+  cells.join(" ")
 end
 
-def heading(state : State, title : String, key : SortKey) : String
-  return title if state.sort != key
-  title + (state.ascending ? "▲" : "▼")
+def quiet(text : String, quiet : Bool, width : Int32) : String
+  paint(right(text, width), quiet ? Palette.empty : Palette.text)
 end
 
-def process_cells(row : ProcessRow) : Array(String)
-  [row.pid.to_s, plain(row.name), row.threads.to_s, size_text(row.memory), percent(row.cpu)]
+def name_cell(line : Line, width : Int32) : String
+  count = line.members.size > 1 ? " ×#{line.members.size}" : ""
+  branch = line.branch.size > width // 2 ? "… " : line.branch
+  name = Ansi.truncate_visible(plain(line.row.name), width - branch.size - count.size)
+  Ansi.pad_visible(paint(branch, Palette.empty) + name + paint(count, Palette.dim), width)
 end
 
-# A name without control characters, which would move the cursor.
-def plain(name : String) : String
-  String.build do |io|
-    name.each_char { |char| io << (char < ' ' || char == '\u{7F}' ? '?' : char) }
-  end
+# One row of graph as tall as the most it shows, and 4% at least.
+def little_graph(values : Array(Float64), width : Int32) : String
+  paint(strokes(scaled(values, 4.0), width, 1)[0], Palette.cpu)
 end
+
+# ---- the last row, and the help
 
 # The question being asked, what came of the last one, or the keys.
 def footer(state : State, width : Int32) : String
   doomed = state.doomed
-  if doomed.is_a?(ProcessRow)
-    keys = " y end it, any other key keeps it "
-    question = fit(" End #{plain(doomed.name)} (#{doomed.pid})?", width - keys.size)
-    return paint(question, Palette.warning, true) + paint(keys, Palette.dim)
+  if !doomed.empty?
+    keys = doomed.size == 1 ? " y end it, any other key keeps it " : " y end them, any other key keeps them "
+    name = plain(doomed[0].name)
+    question = doomed.size == 1 ? " End #{name} (#{doomed[0].pid})?" : " End all #{doomed.size} processes of #{name}?"
+    return paint(fit(question, width - keys.size), Palette.warning, true) + paint(keys, Palette.dim)
   end
   return paint(fit(" " + state.notice, width), Palette.warning) unless state.notice.empty?
   keys_line(state, width)
@@ -205,25 +374,28 @@ end
 # As many of the keys as fit.
 def keys_line(state : State, width : Int32) : String
   bindings = if state.editing
-               [
-                 KeyBinding.on("enter", "enter", "keep"),
-                 KeyBinding.on("esc", "esc", "clear"),
-               ]
+               [bind("enter", "keep"), bind("esc", "clear")]
              else
                [
-                 KeyBinding.on("q", "q", "quit"),
-                 KeyBinding.on("up", "↑↓", "select"),
-                 KeyBinding.on("left", "←→", "sort"),
-                 KeyBinding.on("r", "r", "reverse"),
-                 KeyBinding.on("f", "f", "filter"),
-                 KeyBinding.on("x", "x", "end process"),
-                 KeyBinding.on("+", "+-", "interval"),
+                 bind("q", "quit"), bind("?", "keys"), bind("↑↓", "select"), bind("←→", "sort"),
+                 bind("f", "filter"),
+                 bind("x", "end"),
                ]
              end
-  while bindings.size > 1
+  while !bindings.empty?
     line = " " + HelpBar.new(bindings).render
     return fit(line, width) if Ansi.visible_width(line) <= width
     bindings = bindings[0, bindings.size - 1]
   end
   " " * width
+end
+
+def bind(key : String, does : String) : KeyBinding
+  KeyBinding.on(key, key, does)
+end
+
+def help(width : Int32, height : Int32) : Array(String)
+  lines = KEYS.map { |entry| " " + paint(fit(entry[0], 20), Palette.warning, true) + entry[1] }
+  lines.unshift("") if height > KEYS.size + 3
+  panel("keys", "any key closes this", lines, width, height, Palette.cpu)
 end

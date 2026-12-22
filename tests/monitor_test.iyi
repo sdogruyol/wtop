@@ -1,25 +1,33 @@
 module tests/monitor_test
 
 import itui/src/tui::{Ansi, KeyEvent}
-import wintop/monitor::{State, SortKey}
+import wintop/counters::{GpuInfo}
+import wintop/monitor::{Heading, Place, State, SortKey}
 import wintop/sampling::{DiskRow, NetworkRow, Snapshot, ProcessRow}
-import wintop/view::{frame, size_text, uptime_text}
+import wintop/view::{frame, rate_text, size_text, uptime_text}
 import wintop/winapi::{MemoryInfo}
 
-GIB = 1_u64 << 30
+GIB    = 1_u64 << 30
+SECOND = 10_000_000_u64
 
-def row(pid : Int32, name : String, cpu : Float64, memory : Int32) : ProcessRow
-  ProcessRow.new(pid.to_u64, name, pid, cpu, memory.to_u64, 0_u64)
+def row(pid : Int32, name : String, cpu : Float64, memory : Int32, parent : Int32 = 0, started : Int32 = 0) : ProcessRow
+  ProcessRow.new(pid.to_u64, name, pid, cpu, memory.to_u64, started.to_u64, parent: parent.to_u64)
 end
 
-def snapshot(rows : Array(ProcessRow), cores : Int32 = 4) : Snapshot
+def snapshot(rows : Array(ProcessRow), cores : Int32 = 4, at : Int32 = 0, gpu : GpuInfo? = nil, disks : Int32 = 1) : Snapshot
   loads = [] of Float64
   cores.times { loads << 50.0 }
+  drives = [] of DiskRow
+  disks.times { drives << DiskRow.new("C", GIB * 100_u64, GIB, 1048576.0, 0.0, 90.0) }
   Snapshot.new(
-    time: 0_u64, uptime: 90061_u64, cpu: 50.0, mhz: 3500, cores: loads,
+    time: at.to_u64 * SECOND, uptime: 90061_u64, cpu: 50.0, mhz: 3500, cores: loads,
     memory: MemoryInfo.new(GIB * 16_u64, GIB * 4_u64, GIB, GIB * 8_u64, GIB * 32_u64), processes: rows,
-    disks: [] of DiskRow, network: NetworkRow.new("", 0.0, 0.0), gpu: nil
+    disks: drives, network: NetworkRow.new("Ethernet", 2048.0, 0.0), gpu: gpu
   )
+end
+
+def a_gpu : GpuInfo
+  GpuInfo.new("A graphics card with a long name indeed", 40.0, GIB, GIB * 8_u64, 60, 120)
 end
 
 def sample_rows : Array(ProcessRow)
@@ -28,8 +36,13 @@ end
 
 def state(rows : Array(ProcessRow) = sample_rows) : State
   made = State.new(snapshot(rows), "Test CPU")
-  made.table_at(10, 5)
+  place(made, 5)
   made
+end
+
+# The table's first line at row 10 of the screen, its headings above.
+def place(state : State, page : Int32) : Nil
+  state.table_at(Place.new(1, 10, page, [Heading.new(SortKey::Pid, 2, 9), Heading.new(SortKey::Name, 9, 40)]))
 end
 
 def type(state : State, keys : String) : Nil
@@ -37,7 +50,7 @@ def type(state : State, keys : String) : Nil
 end
 
 def pids(state : State) : Array(UInt64)
-  state.rows.map { |r| r.pid }
+  state.lines.map { |line| line.row.pid }
 end
 
 test "the busiest process comes first" do
@@ -65,14 +78,14 @@ test "the filter takes letters that are commands elsewhere, and any case" do
   type(s, "fALP")
   assert_eq [20_u64], pids(s)
   type(s, "q")
-  assert_eq 0, s.rows.size
+  assert_eq 0, s.lines.size
   type(s, "\x7F")
   assert_eq "ALP", s.filter
   type(s, "\r")
   assert !s.editing
   assert_eq [20_u64], pids(s)
   type(s, "\e")
-  assert_eq 3, s.rows.size
+  assert_eq 3, s.lines.size
 end
 
 test "q and ctrl-c quit, and q does not while a filter is typed" do
@@ -98,7 +111,7 @@ test "a cursor nobody moved stays on the first row" do
   s = state
   s.update(snapshot([row(10, "beta.exe", 99.0, 300), row(30, "gamma.exe", 9.0, 100)]))
   assert_eq 0, s.cursor
-  assert_eq 10_u64, s.rows[s.cursor].pid
+  assert_eq 10_u64, s.lines[s.cursor].row.pid
 end
 
 test "the table scrolls to keep the cursor in sight, and a click picks a row" do
@@ -114,61 +127,61 @@ test "the table scrolls to keep the cursor in sight, and a click picks a row" do
   assert_eq 0, s.offset
 end
 
-test "every frame is exactly the terminal's size" do
-  many = [] of ProcessRow
-  80.times { |i| many << row(i + 1, "a_rather_long_process_name_#{i}.exe", 3.0, 1 << 20) }
-  [1, 4, 16, 64, 128].each do |cores|
-    [[60, 16], [80, 24], [100, 30], [137, 41], [240, 70], [40, 10], [10, 3]].each do |size|
-      s = State.new(snapshot(many, cores), "A processor with quite a long name indeed @ 3.00GHz")
-      s.update(snapshot(many, cores))
-      ["", "f", "long"].each do |keys|
-        type(s, keys)
-        lines = frame(s, size[0], size[1])
-        assert_eq size[1], lines.size
-        lines.each { |line| assert_eq size[0], Ansi.visible_width(line) }
-      end
-    end
-  end
+test "a click on a heading sorts by it, and another turns it round" do
+  s = state
+  type(s, "\e[<0;12;9M")
+  assert s.sort == SortKey::Name
+  assert s.ascending
+  type(s, "\e[<0;12;9M")
+  assert !s.ascending
 end
 
-def ended(state : State) : UInt64?
-  row = state.take_confirmed
-  row.is_a?(ProcessRow) ? row.pid : nil
+test "a trail is the line's own load, sample by sample" do
+  s = state([row(1, "a.exe", 1.0, 1), row(2, "a.exe", 2.0, 1), row(3, "b.exe", 9.0, 1)])
+  s.update(snapshot([row(1, "a.exe", 4.0, 1), row(2, "a.exe", 8.0, 1)]))
+  assert_eq [2.0, 8.0], s.trail(s.lines[0], 10)
+  assert_eq [8.0], s.trail(s.lines[0], 1)
 end
+
+def ended(state : State) : Array(UInt64)
+  state.take_confirmed.map { |r| r.pid }
+end
+
+NOBODY = [] of UInt64
 
 test "only y ends a process, and only once" do
   s = state
   type(s, "x")
-  assert_nil ended(s)
+  assert_eq NOBODY, ended(s)
   type(s, "y")
-  assert_eq 30_u64, ended(s)
-  assert_nil ended(s)
+  assert_eq [30_u64], ended(s)
+  assert_eq NOBODY, ended(s)
   ["n", "\r", "\e", " ", "x", "q"].each do |answer|
     type(s, "\e[3~" + answer)
-    assert_nil ended(s)
-    assert_nil s.doomed
+    assert_eq NOBODY, ended(s)
+    assert s.doomed.empty?
   end
   type(s, "y")
-  assert_nil ended(s)
+  assert_eq NOBODY, ended(s)
 end
 
 test "the process asked about stays the one, whatever takes its row" do
   s = state
   type(s, "x")
   s.update(snapshot([row(10, "beta.exe", 99.0, 300), row(30, "gamma.exe", 9.0, 100)]))
-  assert_eq 10_u64, s.rows[s.cursor].pid
+  assert_eq 10_u64, s.lines[s.cursor].row.pid
   type(s, "\e[<0;5;5m\e[<64;5;5M")
   type(s, "y")
-  assert_eq 30_u64, ended(s)
+  assert_eq [30_u64], ended(s)
 end
 
 test "x with nothing listed, or in the filter, asks nothing" do
   s = state([] of ProcessRow)
   type(s, "x")
-  assert_nil s.doomed
+  assert s.doomed.empty?
   s = state
   type(s, "fx")
-  assert_nil s.doomed
+  assert s.doomed.empty?
   assert_eq "x", s.filter
 end
 
@@ -189,17 +202,11 @@ test "the footer asks about the process by name and pid, then tells" do
   assert_eq "", s.notice
 end
 
-test "a narrow memory panel drops the commit limit, not the commit" do
-  narrow = frame(state, 80, 24).map { |line| Ansi.strip(line) }
-  assert narrow.any? { |line| line.includes?("commit           8.0 GiB│") }
-  wide = frame(state, 120, 30).map { |line| Ansi.strip(line) }
-  assert wide.any? { |line| line.includes?("8.0 GiB / 32.0 GiB│") }
-end
-
-test "sizes and uptime read as people write them" do
+test "sizes, rates and uptime read as people write them" do
   assert_eq "12 KiB", size_text(12288_u64)
   assert_eq "5 MiB", size_text(5_u64 << 20)
   assert_eq "1.5 GiB", size_text(3_u64 << 29)
+  assert_eq ["0", "12B", "1.0K", "998K", "1.0M", "340M"], [0.4, 12.0, 1000.0, 998.0 * 1024.0, 1023.9 * 1024.0, 340.0 * 1048576.0].map { |rate| rate_text(rate) }
   assert_eq "1d 01:01:01", uptime_text(90061_u64)
   assert_eq "00:00:59", uptime_text(59_u64)
 end

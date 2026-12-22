@@ -21,6 +21,22 @@ pub struct Palette
     Color.hex("#E11D48")
   end
 
+  def self.gpu : Color
+    Color.hex("#A78BFA")
+  end
+
+  def self.disks : Color
+    Color.hex("#38BDF8")
+  end
+
+  def self.network : Color
+    Color.hex("#22D3EE")
+  end
+
+  def self.sent : Color
+    Color.hex("#F472B6")
+  end
+
   def self.warning : Color
     Color.hex("#FACC15")
   end
@@ -64,6 +80,11 @@ pub def paint(text : String, color : Color, bold : Bool = false) : String
   Ansi.wrap(text, codes)
 end
 
+# *text*, coloured or not, on *back*.
+pub def highlight(text : String, back : Color) : String
+  Ansi.wrap(text, ["1", Palette.text.fg_sgr, back.bg_sgr])
+end
+
 # *text* in exactly *width* columns.
 pub def fit(text : String, width : Int32) : String
   return "" if width <= 0
@@ -80,7 +101,7 @@ end
 # A filled braille graph of *values*, each 0 to 100, the newest at the right
 # edge: *height* rows of *width* columns, two values to a column and four
 # steps to a row.
-pub def graph(values : Array(Float64), width : Int32, height : Int32) : Array(String)
+pub def strokes(values : Array(Float64), width : Int32, height : Int32) : Array(String)
   rows = [] of String
   return rows if width <= 0 || height <= 0
   steps = height * 4
@@ -89,7 +110,7 @@ pub def graph(values : Array(Float64), width : Int32, height : Int32) : Array(St
   while row < height
     # The steps below this row's lowest dot.
     base = (height - 1 - row) * 4
-    line = String.build do |io|
+    rows << String.build do |io|
       column = 0
       while column < width
         left = level(values, start + column * 2, steps) - base
@@ -98,10 +119,25 @@ pub def graph(values : Array(Float64), width : Int32, height : Int32) : Array(St
         column += 1
       end
     end
-    rows << paint(line, Palette.load((base + 4).to_f64 * 100.0 / steps.to_f64))
     row += 1
   end
   rows
+end
+
+# The same, each row in the colour of the load it stands for.
+pub def graph(values : Array(Float64), width : Int32, height : Int32) : Array(String)
+  rows = [] of String
+  strokes(values, width, height).each_with_index do |line, row|
+    rows << paint(line, Palette.load((height - row).to_f64 * 100.0 / height.to_f64))
+  end
+  rows
+end
+
+# *values* as shares of the largest, or of *least* if none is as large.
+pub def scaled(values : Array(Float64), least : Float64) : Array(Float64)
+  most = least
+  values.each { |value| most = value if value > most }
+  values.map { |value| value * 100.0 / most }
 end
 
 # How many steps tall a value stands. Any load at all shows a dot.
