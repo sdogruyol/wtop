@@ -1,5 +1,5 @@
-# The pieces a panel is made of: braille graphs, meters, boxes with a title
-# in the border, and the screen that writes only the rows that changed.
+# The pieces a panel is made of: braille graphs, meters and boxes with a title
+# in the border.
 module wtop/drawing
 
 import std/int
@@ -7,97 +7,141 @@ import std/float
 import std/text
 import wtop/themes::{THEMES, Theme}
 import wtop/width::{cut, fit, width_of}
-import itui/src/tui::{Ansi, Color, Terminal}
+import itui/src/tui::{Ansi, Color}
 
-# The colours of the theme in use.
-pub struct Palette
-  @@theme : Theme = THEMES[0]
+RESET = "\e[0m"
 
-  def self.use(theme : Theme) : Nil
-    @@theme = theme
-    nil
+# A colour as it is written before a text, in the normal weight and in bold.
+pub struct Pen
+  getter normal : String
+  getter bold : String
+
+  def initialize(color : Color)
+    @normal = "\e[#{color.fg_sgr}m"
+    @bold = "\e[1;#{color.fg_sgr}m"
   end
+end
 
-  def self.cpu : Color
-    @@theme.cpu
-  end
+# The pens of a theme, made once: a frame takes hundreds.
+class Pens
+  getter theme : String
+  getter cpu : Pen
+  getter memory : Pen
+  getter processes : Pen
+  getter gpu : Pen
+  getter disks : Pen
+  getter network : Pen
+  getter sent : Pen
+  getter warning : Pen
+  getter text : Pen
+  getter dim : Pen
+  getter empty : Pen
+  # Of the loads from 0 to 100.
+  getter loads : Array(Pen)
+  # What goes before the line under the cursor.
+  getter chosen : String
 
-  def self.memory : Color
-    @@theme.memory
-  end
-
-  def self.processes : Color
-    @@theme.processes
-  end
-
-  def self.gpu : Color
-    @@theme.gpu
-  end
-
-  def self.disks : Color
-    @@theme.disks
-  end
-
-  def self.network : Color
-    @@theme.network
-  end
-
-  def self.sent : Color
-    @@theme.sent
-  end
-
-  def self.warning : Color
-    @@theme.warning
-  end
-
-  def self.text : Color
-    @@theme.text
-  end
-
-  def self.dim : Color
-    @@theme.dim
-  end
-
-  def self.empty : Color
-    @@theme.empty
-  end
-
-  # From the theme's low at 0 through its middle to its high at 100.
-  def self.load(percent : Float64) : Color
-    p = percent < 0.0 ? 0.0 : (percent > 100.0 ? 100.0 : percent)
-    if p < 50.0
-      blend(@@theme.low, @@theme.middle, p / 50.0)
-    else
-      blend(@@theme.middle, @@theme.high, (p - 50.0) / 50.0)
+  def initialize(theme : Theme)
+    @theme = theme.name
+    @cpu = Pen.new(theme.cpu)
+    @memory = Pen.new(theme.memory)
+    @processes = Pen.new(theme.processes)
+    @gpu = Pen.new(theme.gpu)
+    @disks = Pen.new(theme.disks)
+    @network = Pen.new(theme.network)
+    @sent = Pen.new(theme.sent)
+    @warning = Pen.new(theme.warning)
+    @text = Pen.new(theme.text)
+    @dim = Pen.new(theme.dim)
+    @empty = Pen.new(theme.empty)
+    @loads = [] of Pen
+    @chosen = "\e[1;#{theme.chosen_text.fg_sgr};#{theme.chosen.bg_sgr}m"
+    # From the theme's low at 0 through its middle to its high at 100.
+    101.times do |load|
+      @loads << Pen.new(load < 50 ? blend(theme.low, theme.middle, load.to_f64 / 50.0) : blend(theme.middle, theme.high, (load - 50).to_f64 / 50.0))
     end
   end
 
+  private def blend(from : {Int32, Int32, Int32}, to : {Int32, Int32, Int32}, t : Float64) : Color
+    Color.rgb(step(from[0], to[0], t), step(from[1], to[1], t), step(from[2], to[2], t))
+  end
+
+  private def step(from : Int32, to : Int32, t : Float64) : Int32
+    from + ((to - from).to_f64 * t).round.to_i
+  end
+end
+
+# The colours of the theme in use.
+pub struct Palette
+  @@pens : Pens = Pens.new(THEMES[0])
+
+  def self.use(theme : Theme) : Nil
+    @@pens = Pens.new(theme) if @@pens.theme != theme.name
+    nil
+  end
+
+  def self.cpu : Pen
+    @@pens.cpu
+  end
+
+  def self.memory : Pen
+    @@pens.memory
+  end
+
+  def self.processes : Pen
+    @@pens.processes
+  end
+
+  def self.gpu : Pen
+    @@pens.gpu
+  end
+
+  def self.disks : Pen
+    @@pens.disks
+  end
+
+  def self.network : Pen
+    @@pens.network
+  end
+
+  def self.sent : Pen
+    @@pens.sent
+  end
+
+  def self.warning : Pen
+    @@pens.warning
+  end
+
+  def self.text : Pen
+    @@pens.text
+  end
+
+  def self.dim : Pen
+    @@pens.dim
+  end
+
+  def self.empty : Pen
+    @@pens.empty
+  end
+
+  def self.load(percent : Float64) : Pen
+    @@pens.loads[percent <= 0.0 ? 0 : (percent >= 100.0 ? 100 : percent.round.to_i)]
+  end
+
   # Dim up to 60 °C, then the colours of a load, red from 95 °C.
-  def self.heat(degrees : Int32) : Color
+  def self.heat(degrees : Int32) : Pen
     degrees < 60 ? dim : load(50.0 + (degrees - 60).to_f64 * 50.0 / 35.0)
   end
 
   # *text* on the line under the cursor, in one colour: those it had were
   # chosen for another background.
   def self.chosen(text : String) : String
-    Ansi.wrap(Ansi.strip(text), ["1", @@theme.chosen_text.fg_sgr, @@theme.chosen.bg_sgr])
-  end
-
-  private def self.blend(from : {Int32, Int32, Int32}, to : {Int32, Int32, Int32}, t : Float64) : Color
-    Color.rgb(step(from[0], to[0], t), step(from[1], to[1], t), step(from[2], to[2], t))
-  end
-
-  private def self.step(from : Int32, to : Int32, t : Float64) : Int32
-    from + ((to - from).to_f64 * t).round.to_i
+    @@pens.chosen + Ansi.strip(text) + RESET
   end
 end
 
-pub def paint(text : String, color : Color, bold : Bool = false) : String
-  return text if text.empty?
-  codes = [] of String
-  codes << "1" if bold
-  codes << color.fg_sgr
-  Ansi.wrap(text, codes)
+pub def paint(text : String, pen : Pen, bold : Bool = false) : String
+  text.empty? ? text : (bold ? pen.bold : pen.normal) + text + RESET
 end
 
 # *left* and *right* at the two ends of *width* columns.
@@ -124,7 +168,7 @@ pub def strokes(values : Array(Float64), width : Int32, height : Int32) : Array(
       while column < width
         left = level(values, start + column * 2, steps) - base
         right = level(values, start + column * 2 + 1, steps) - base
-        io << braille(left, right)
+        io << BRAILLE[steps_of(left) * 5 + steps_of(right)]
         column += 1
       end
     end
@@ -158,6 +202,15 @@ def level(values : Array(Float64), index : Int32, steps : Int32) : Int32
   tall < 1 ? 1 : (tall > steps ? steps : tall)
 end
 
+# The dots of a level that fall into one row.
+def steps_of(level : Int32) : Int32
+  level < 0 ? 0 : (level > 4 ? 4 : level)
+end
+
+# The characters of a graph, for 0 to 4 dots in the left column and in the
+# right.
+BRAILLE = (0..24).map { |i| braille(i // 5, i % 5) }
+
 # The character whose left column has *left* dots and right column *right*,
 # counted from the bottom. An empty one is a space.
 pub def braille(left : Int32, right : Int32) : String
@@ -181,66 +234,31 @@ pub def meter(percent : Float64, width : Int32) : String
   lit = (percent * width.to_f64 / 100.0).round.to_i
   lit = 0 if lit < 0
   lit = width if lit > width
-  String.build do |io|
-    lit.times do |i|
-      io << paint("■", Palette.load((i + 1).to_f64 * 100.0 / width.to_f64))
-    end
-    io << paint("■" * (width - lit), Palette.empty)
+  String.build(width * 26) do |io|
+    lit.times { |i| io << Palette.load((i + 1).to_f64 * 100.0 / width.to_f64).normal << '■' }
+    io << Palette.empty.normal if lit < width
+    (width - lit).times { io << '■' }
+    io << RESET
   end
 end
 
 # *lines* in a rounded box of *width* by *height*, *title* and *note* in its
 # top edge. Lines past the box are left out and missing ones are blank.
-pub def panel(title : String, note : String, lines : Array(String), width : Int32, height : Int32, color : Color) : Array(String)
+pub def panel(title : String, note : String, lines : Array(String), width : Int32, height : Int32, pen : Pen) : Array(String)
   inner = width - 2
   heading = "─ " + title + " "
   tail = note.empty? ? "" : " " + note + " ─"
   tail = "" if width_of(heading) + width_of(tail) > inner
   heading = cut(heading, inner)
   rule = "─" * (inner - width_of(heading) - width_of(tail))
-  wall = paint("│", color)
+  wall = paint("│", pen)
 
   rows = [] of String
-  rows << paint("╭", color) + paint(heading, Palette.text, true) + paint(rule, color) + paint(tail, Palette.dim) + paint("╮", color)
+  rows << paint("╭", pen) + paint(heading, Palette.text, true) + paint(rule, pen) + paint(tail, Palette.dim) + paint("╮", pen)
   (height - 2).times do |i|
     line = i < lines.size ? lines[i] : ""
     rows << wall + fit(line, inner) + wall
   end
-  rows << paint("╰" + "─" * inner + "╯", color)
+  rows << paint("╰" + "─" * inner + "╯", pen)
   rows
-end
-
-# The terminal's rows as they were last written.
-pub class Screen
-  @shown : Array(String)
-
-  def initialize
-    @shown = [] of String
-  end
-
-  # Forgets what is shown, so the next frame is written whole.
-  def reset : Nil
-    @shown = [] of String
-    STDOUT.write(Terminal::CLEAR_SCREEN)
-  end
-
-  def draw(lines : Array(String)) : Nil
-    written = changes(lines)
-    STDOUT.write(written) unless written.empty?
-  end
-
-  # What turns the last frame into *lines*. The rows fill the terminal's
-  # width, so nothing is left over to erase. 2026 asks the terminal to show
-  # the frame at once; one that does not know it ignores it.
-  def changes(lines : Array(String)) : String
-    written = String.build do |io|
-      lines.each_with_index do |line, i|
-        if i >= @shown.size || @shown[i] != line
-          io << "\e[" << (i + 1).to_s << ";1H" << line
-        end
-      end
-    end
-    @shown = lines
-    written.empty? ? "" : "\e[?2026h" + written + "\e[?2026l"
-  end
 end

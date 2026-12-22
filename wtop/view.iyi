@@ -15,7 +15,6 @@ import wtop/sampling::{DiskRow, ProcessRow, Snapshot}
 import wtop/themes::{THEMES}
 import wtop/width::{cut, fit, plain, right, width_of}
 import wtop/winapi::{Battery}
-import itui/src/tui::{Color}
 
 pub MIN_COLUMNS = 50
 pub MIN_ROWS    = 14

@@ -6,7 +6,7 @@ import std/text
 import std/time::{Time}
 import std/process::{Process}
 import wtop/adapters::{nvidia_limit}
-import wtop/drawing::{Screen}
+import wtop/display::{Screen}
 import wtop/sampling::{Sampler, Snapshot, ProcessRow}
 import wtop/sockets::{sockets}
 import wtop/winapi::{NativeError, EndError, end_process, process_details, shift_priority, suspend_process}

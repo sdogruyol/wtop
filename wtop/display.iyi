@@ -1,0 +1,252 @@
+# The screen as it was last written, and the least that turns it into the
+# next frame. A terminal works longer on a frame than wtop does, so it is sent
+# the cells that changed and no others.
+module wtop/display
+
+import std/int
+import std/text
+import wtop/width::{char_width}
+import itui/src/tui::{Terminal}
+
+RESET = "\e[0m"
+
+# How many unchanged cells are written again rather than stepped over, which
+# takes as many bytes.
+NEAR = 4
+
+# A walk along a row, a character at a time.
+class Walk
+  @row : String
+  # Where the character begins in the row and where it ends.
+  getter from : Int32
+  getter to : Int32
+  # Counted from 1.
+  getter column : Int32
+  # The escape sequence that coloured it, empty if none did, and whether that
+  # colours the background too.
+  getter pen_from : Int32
+  getter pen_to : Int32
+  getter fills : Bool
+  # Where the text since the last escape sequence begins.
+  getter span : Int32
+
+  def initialize
+    @row = ""
+    @from = 0
+    @to = 0
+    @column = 0
+    @pen_from = 0
+    @pen_to = 0
+    @fills = false
+    @span = 0
+  end
+
+  def start(row : String) : Bool
+    @row = row
+    @to = 0
+    @column = 0
+    @pen_from = 0
+    @pen_to = 0
+    @fills = false
+    @span = 0
+    step
+  end
+
+  # Goes to the next character, and answers whether there is one.
+  def step : Bool
+    at = @to
+    while at < @row.bytesize && @row.byte_at(at) == 27_u8
+      after = at + 2
+      while after < @row.bytesize && @row.byte_at(after) < 64_u8
+        after += 1
+      end
+      after += 1
+      if after - at == RESET.bytesize && @row.byte_at(at + 2) == 48_u8
+        @pen_from = 0
+        @pen_to = 0
+        @fills = false
+      else
+        @pen_from = at
+        @pen_to = after
+        @fills = background?(at, after)
+      end
+      at = after
+      @span = after
+    end
+    return false if at >= @row.bytesize
+    lead = @row.byte_at(at)
+    @from = at
+    @to = at + (lead < 0x80_u8 ? 1 : (lead < 0xE0_u8 ? 2 : (lead < 0xF0_u8 ? 3 : 4)))
+    @column += 1
+    true
+  end
+
+  # Whether a sequence has a 48 in it, which says that a background follows.
+  private def background?(from : Int32, to : Int32) : Bool
+    at = from + 2
+    while at < to - 3
+      return true if @row.byte_at(at) == 59_u8 && @row.byte_at(at + 1) == 52_u8 && @row.byte_at(at + 2) == 56_u8 && @row.byte_at(at + 3) == 59_u8
+      at += 1
+    end
+    false
+  end
+
+  def pen : String
+    @row[@pen_from, @pen_to - @pen_from]
+  end
+
+  def pen?(text : String) : Bool
+    return false if @pen_to - @pen_from != text.bytesize
+    text.bytesize.times { |i| return false if @row.byte_at(@pen_from + i) != text.byte_at(i) }
+    true
+  end
+
+  def blank? : Bool
+    @row.byte_at(@from) == 32_u8
+  end
+
+  def same_character?(other : Walk) : Bool
+    same?(other, @from, @to, other.from, other.to)
+  end
+
+  def same_pen?(other : Walk) : Bool
+    same?(other, @pen_from, @pen_to, other.pen_from, other.pen_to)
+  end
+
+  private def same?(other : Walk, from : Int32, to : Int32, other_from : Int32, other_to : Int32) : Bool
+    return false if to - from != other_to - other_from
+    (to - from).times { |i| return false if @row.byte_at(from + i) != other.byte(other_from + i) }
+    true
+  end
+
+  def byte(at : Int32) : UInt8
+    @row.byte_at(at)
+  end
+end
+
+pub class Screen
+  @shown : Array(String)
+  @old : Walk
+  @new : Walk
+  # The colours the terminal writes in, and whether the background is one of
+  # them.
+  @pen : String
+  @fills : Bool
+
+  def initialize
+    @shown = [] of String
+    @old = Walk.new
+    @new = Walk.new
+    @pen = ""
+    @fills = false
+  end
+
+  # Forgets what is shown, so the next frame is written whole.
+  def reset : Nil
+    @shown = [] of String
+    STDOUT.write(Terminal::CLEAR_SCREEN)
+  end
+
+  def draw(lines : Array(String)) : Nil
+    written = changes(lines)
+    STDOUT.write(written) unless written.empty?
+  end
+
+  # What turns the last frame into *lines*. The rows fill the terminal's
+  # width, so nothing is left over to erase. 2026 asks the terminal to show
+  # the frame at once; one that does not know it ignores it.
+  def changes(lines : Array(String)) : String
+    written = String.build(4096) do |io|
+      lines.each_with_index do |line, i|
+        old = i < @shown.size ? @shown[i] : ""
+        put(io, i + 1, old, line) if old != line
+      end
+      io << RESET unless @pen.empty?
+      @pen = ""
+      @fills = false
+    end
+    @shown = lines
+    written.empty? ? "" : "\e[?2026h" + written + "\e[?2026l"
+  end
+
+  # Writes the cells of *line* that are not those of *old*.
+  private def put(io : String::Builder, row : Int32, old : String, line : String) : Nil
+    # Terminals do not all agree on what takes two columns, so a row with
+    # such a character is written from its beginning.
+    old = "" if doubtful?(old) || doubtful?(line)
+    there = @old.start(old)
+    more = @new.start(line)
+    # Where the cursor stands, 0 when it is in another row.
+    cursor = 0
+    # What is to be written of the line next, the span it is in, and whether
+    # the terminal has the pen of that: blanks are written with any.
+    from = 0
+    to = 0
+    span = -1
+    dipped = false
+    # Whether the two pens are the same, and of which spans they are.
+    alike = true
+    old_span = -1
+    new_span = -1
+    while more
+      if @old.span != old_span || @new.span != new_span
+        alike = @new.same_pen?(@old)
+        old_span = @old.span
+        new_span = @new.span
+      end
+      # A blank looks the same in every colour but the background's.
+      kept = there && @new.same_character?(@old) && (alike || (@new.blank? && !@new.fills && !@old.fills))
+      unless kept
+        gap = @new.column - cursor
+        if span == @new.span && (dipped ? gap <= NEAR : gap == 0 && @new.blank?)
+          to = @new.to
+        else
+          io << line[from, to - from] if to > from
+          if cursor == 0
+            io << "\e[" << row << ';' << @new.column << 'H'
+          elsif cursor < @new.column
+            io << "\e[" << @new.column - cursor << 'C'
+          end
+          dip(io) unless @new.blank? && !@new.fills && !@fills
+          dipped = @new.pen?(@pen)
+          from = @new.from
+          to = @new.to
+          span = @new.span
+        end
+        cursor = @new.column + 1
+      end
+      more = @new.step
+      there = @old.step if there
+    end
+    io << line[from, to - from] if to > from
+    nil
+  end
+
+  # Changes the terminal's colours to those of the next character.
+  private def dip(io : String::Builder) : Nil
+    return if @new.pen?(@pen)
+    pen = @new.pen
+    if pen.empty?
+      io << RESET
+    elsif @pen.empty? || (@pen.starts_with?("\e[38;") && !@fills)
+      io << pen
+    else
+      # Bold and a background stay until they are taken back.
+      io << "\e[0;" << pen[2, pen.bytesize - 2]
+    end
+    @pen = pen
+    @fills = @new.fills
+    nil
+  end
+
+  # Whether a character of *line* is not known to take one column. Those of
+  # the graphs and boxes are, and make up most of what is not ASCII.
+  private def doubtful?(line : String) : Bool
+    line.each_char do |char|
+      code = char.ord
+      next if code < 0x1100 || (code >= 0x2500 && code < 0x25FD) || (code >= 0x2800 && code < 0x2900)
+      return true if char_width(char) == 2
+    end
+    false
+  end
+end

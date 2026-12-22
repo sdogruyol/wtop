@@ -209,7 +209,8 @@ iyi test
 | `wtop/monitor.iyi` | sorting, grouping, history, cursor, keys |
 | `wtop/past.iyi` | the last 300 samples, kept as what changed |
 | `wtop/view.iyi` | the frame |
-| `wtop/drawing.iyi` | braille graphs, meters, panels, the screen |
+| `wtop/drawing.iyi` | braille graphs, meters, panels |
+| `wtop/display.iyi` | writes the cells that changed since the last frame |
 | `wtop/width.iyi` | how many columns a text takes |
 | `wtop/themes.iyi` | the colours |
 | `wtop/settings.iyi` | what is kept between runs |

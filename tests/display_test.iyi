@@ -1,0 +1,168 @@
+module tests/display_test
+
+import std/int
+import std/text
+import wtop/display::{Screen}
+import wtop/drawing::{Palette, paint}
+import wtop/themes::{THEMES}
+import wtop/width::{char_width}
+
+# A terminal that keeps, for each cell, its character and the colours it was
+# written in.
+class Terminal
+  getter cells : Array(Array(String))
+
+  def initialize(columns : Int32, rows : Int32)
+    @cells = [] of Array(String)
+    rows.times do
+      line = [] of String
+      columns.times { line << " " }
+      @cells << line
+    end
+    @row = 0
+    @column = 0
+    @bold = false
+    @text = ""
+    @back = ""
+  end
+
+  def write(text : String) : Nil
+    chars = text.chars
+    i = 0
+    while i < chars.size
+      if chars[i] == '\e'
+        i += 2
+        from = i
+        while chars[i] < '@'
+          i += 1
+        end
+        obey(chars[from, i - from].join, chars[i])
+      else
+        width = char_width(chars[i])
+        # Nobody sees the colour of a blank, unless it is the background's.
+        look = chars[i] == ' ' ? @back : "#{@bold}#{@text}#{@back}"
+        @cells[@row][@column] = "#{chars[i]}#{look}"
+        @cells[@row][@column + 1] = "" if width == 2
+        @column += width
+      end
+      i += 1
+    end
+  end
+
+  private def obey(numbers : String, letter : Char) : Nil
+    case letter
+    when 'H'
+      parts = numbers.split(';')
+      @row = (parts[0].to_i? || 1) - 1
+      @column = (parts[1].to_i? || 1) - 1
+    when 'C' then @column += numbers.to_i? || 1
+    when 'm' then dip(numbers.split(';'))
+    end
+    nil
+  end
+
+  private def dip(codes : Array(String)) : Nil
+    i = 0
+    while i < codes.size
+      case codes[i]
+      when "0"
+        @bold = false
+        @text = ""
+        @back = ""
+      when "1" then @bold = true
+      when "38"
+        @text = "t" + codes[i, 5].join(";")
+        i += 4
+      when "48"
+        @back = "b" + codes[i, 5].join(";")
+        i += 4
+      end
+      i += 1
+    end
+    nil
+  end
+end
+
+class Dice
+  def initialize(@seed : UInt64)
+  end
+
+  def roll(sides : Int32) : Int32
+    @seed = (@seed * 1103515245_u64 + 12345_u64) & 0x7FFFFFFF_u64
+    ((@seed >> 8) % sides.to_u64).to_i32
+  end
+end
+
+def seen(rows : Array(String), columns : Int32) : Array(Array(String))
+  terminal = Terminal.new(columns, rows.size)
+  rows.each_with_index { |row, i| terminal.write("\e[#{i + 1};1H\e[0m" + row) }
+  terminal.cells
+end
+
+# A row of pieces, some in colours, some blank and some as wide as two.
+def scribble(dice : Dice, columns : Int32) : String
+  left = columns
+  String.build do |io|
+    while left > 0
+      size = 1 + dice.roll(7)
+      size = left if size > left
+      text = String.build do |piece|
+        size.times { piece << ["a", "b", " ", " ", "⣿", "│"][dice.roll(6)] }
+      end
+      if dice.roll(60) == 0 && size > 1
+        text = "微" + " " * (size - 2)
+      end
+      case dice.roll(6)
+      when 0 then io << paint(text, Palette.cpu)
+      when 1 then io << paint(text, Palette.warning, true)
+      when 2 then io << paint(text, Palette.dim)
+      when 3 then io << Palette.chosen(text)
+      else        io << text
+      end
+      left -= size
+    end
+  end
+end
+
+test "the screen writes only the cells that changed" do
+  screen = Screen.new
+  first = screen.changes(["one", "two"])
+  assert first.includes?("\e[1;1Hone")
+  assert first.includes?("\e[2;1Htwo")
+  assert_eq "\e[?2026h\e[2;1HTWO\e[?2026l", screen.changes(["one", "TWO"])
+  assert_eq "\e[?2026h\e[2;3Ho\e[?2026l", screen.changes(["one", "TWo"])
+  assert_eq "", screen.changes(["one", "TWo"])
+end
+
+test "a colour goes with the cells that have it" do
+  screen = Screen.new
+  screen.changes(["ab" + paint("cd", Palette.dim) + "ef"])
+  assert_eq "\e[?2026h\e[1;4H" + Palette.dim.normal + "D\e[0m\e[?2026l", screen.changes(["ab" + paint("cD", Palette.dim) + "ef"])
+end
+
+# Whatever is on the screen, writing what changed leaves what writing it all
+# would have.
+test "the changes make the next frame" do
+  dice = Dice.new(11_u64)
+  columns = 40
+  screen = Screen.new
+  terminal = Terminal.new(columns, 6)
+  rows = [] of String
+  6.times { rows << scribble(dice, columns) }
+  400.times do |round|
+    terminal.write(screen.changes(rows))
+    assert seen(rows, columns) == terminal.cells
+    Palette.use(THEMES[round // 50 % 2])
+    rows = rows.map do |row|
+      case dice.roll(3)
+      when 0 then row
+      when 1 then scribble(dice, columns)
+      else
+        # One end of it as it was, if that leaves a whole row.
+        half = scribble(dice, columns // 2)
+        other = scribble(dice, columns - columns // 2)
+        dice.roll(2) == 0 ? half + other : other + half
+      end
+    end
+  end
+end

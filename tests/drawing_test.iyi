@@ -1,7 +1,7 @@
 module tests/drawing_test
 
 import itui/src/tui::{Ansi}
-import wtop/drawing::{Screen, Palette, braille, graph, meter, panel, spread}
+import wtop/drawing::{Palette, braille, graph, meter, panel, spread}
 import wtop/width::{fit, width_of}
 
 def plain(lines : Array(String)) : Array(String)
@@ -45,15 +45,6 @@ test "a panel is its size, however long the title and the lines" do
     assert_eq 6, rows.size
     rows.each { |row| assert_eq 20, row.size }
   end
-end
-
-test "the screen writes only the rows that changed" do
-  screen = Screen.new
-  first = screen.changes(["one", "two"])
-  assert first.includes?("\e[1;1Hone")
-  assert first.includes?("\e[2;1Htwo")
-  assert_eq "\e[?2026h\e[2;1HTWO\e[?2026l", screen.changes(["one", "TWO"])
-  assert_eq "", screen.changes(["one", "TWO"])
 end
 
 test "a panel keeps its size with a wide title" do
