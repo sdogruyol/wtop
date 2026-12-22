@@ -9,7 +9,7 @@ import wtop/adapters::{nvidia_limit}
 import wtop/drawing::{Screen}
 import wtop/sampling::{Sampler, Snapshot, ProcessRow}
 import wtop/sockets::{sockets}
-import wtop/winapi::{NativeError, EndError, end_process, process_details, shift_priority}
+import wtop/winapi::{NativeError, EndError, end_process, process_details, shift_priority, suspend_process}
 import wtop/heap::{mark_alone, tidy}
 import wtop/holders::{HoldersError, holders}
 import wtop/monitor::{State}
@@ -18,7 +18,7 @@ import wtop/settings::{load_settings, save_settings}
 import wtop/view::{frame}
 import itui/src/tui::{KeyEvent, Terminal}
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 
 USAGE = <<-TEXT
   Usage: wtop [options]
@@ -72,6 +72,33 @@ def end_confirmed(state : State) : Bool
     state.tell("Ended #{rows.size} processes of #{name}")
   else
     state.tell("Ended #{rows.size - refused.size} of #{rows.size} processes of #{name}; the first not ended: #{refused[0]}")
+  end
+  refused.size < rows.size
+end
+
+# Suspends the processes the person chose, or lets them go on, and answers
+# whether it did with any.
+def halt_chosen(state : State) : Bool
+  chosen = state.take_halted
+  return false if chosen.nil?
+  rows = chosen[0]
+  refused = [] of String
+  rows.each do |row|
+    if chosen[1] && state.carries?(row, Process.pid.to_u64)
+      refused << "wtop would stop with it"
+      next
+    end
+    outcome = suspend_process(row.pid, row.started, chosen[1])
+    refused << outcome.message if outcome.is_a?(EndError)
+  end
+  name = rows.size == 1 ? "#{rows[0].name} (#{rows[0].pid})" : rows[0].name
+  done = chosen[1] ? "suspended" : "let go on"
+  if refused.size == rows.size
+    state.tell("#{name} was not #{done}: #{refused[0]}")
+  elsif !refused.empty?
+    state.tell("#{rows.size - refused.size} of #{rows.size} processes of #{name} were #{done}; the first refused: #{refused[0]}")
+  else
+    state.tell(chosen[1] ? "Suspended #{name}; s lets it go on" : "#{name} goes on")
   end
   refused.size < rows.size
 end
@@ -165,7 +192,7 @@ def watch(sampler : Sampler, state : State) : Nil
       when key = keys.receive
         if key.is_a?(KeyEvent) && !key.none? && state.press(key)
           # Soon enough to see it gone, whatever the interval.
-          due = now_ms + 250 if end_confirmed(state)
+          due = now_ms + 250 if end_confirmed(state) || halt_chosen(state)
           shift_chosen(state)
           stale = true
           more.send(true)
