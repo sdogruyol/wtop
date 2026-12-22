@@ -490,8 +490,8 @@ test "a battery tells how long it lasts" do
   assert_eq "battery 100%", battery_text(Battery.new(100, true, 0))
 end
 
-def talker(pid : Int32, name : String, down : Float64, up : Float64) : ProcessRow
-  ProcessRow.new(pid.to_u64, name, 1, 0.0, 1_u64, 0_u64, down: down, up: up)
+def talker(pid : Int32, name : String, down : Float64, up : Float64, suspended : Bool = false) : ProcessRow
+  ProcessRow.new(pid.to_u64, name, 1, 0.0, 1_u64, 0_u64, down: down, up: up, suspended: suspended)
 end
 
 test "w puts first who uses the network most, and last who is not known to" do
@@ -509,6 +509,39 @@ test "w puts first who uses the network most, and last who is not known to" do
   assert_eq [8192.0, 0.0, -1.0], s.lines.map { |line| line.row.traffic }
   # On a Windows that does not count there is no column.
   assert !Ansi.strip(frame(state, 120, 40).join("\n")).includes?("Net")
+end
+
+test "s suspends after a yes, and lets go on without" do
+  s = state([talker(10, "a.exe", 0.0, 0.0), talker(20, "a.exe", 0.0, 0.0, suspended: true)])
+  type(s, "s")
+  assert Ansi.strip(frame(s, 120, 40)[39]).starts_with?(" Suspend a.exe (10)?")
+  type(s, "n")
+  assert_nil s.take_halted
+  type(s, "sy")
+  assert s.take_confirmed.empty?
+  halted = s.take_halted
+  assert !halted.nil? && halted[1] && halted[0].size == 1
+  assert_nil s.take_halted
+  # Of a program those that are not yet.
+  type(s, "gs")
+  assert_eq [10_u64], s.doomed.map { |row| row.pid }
+  type(s, "ng\e[F")
+  assert Ansi.strip(frame(s, 120, 40).join("\n")).includes?("a.exe  suspended")
+  type(s, "s")
+  halted = s.take_halted
+  assert !halted.nil? && !halted[1] && halted[0][0].pid == 20_u64
+  # The question after it is about ending again.
+  type(s, "\e[Hsny")
+  type(s, "xy")
+  assert_nil s.take_halted
+  assert_eq 1, s.take_confirmed.size
+end
+
+test "what wtop runs in is not suspended" do
+  s = state([row(4, "terminal.exe", 0.0, 1, started: 1), row(8, "shell.exe", 0.0, 1, 4, 2), row(12, "wtop.exe", 0.0, 1, 8, 3),
+             row(16, "job.exe", 0.0, 1, 8, 4), row(20, "WindowsTerminal.exe", 0.0, 1, 0, 5)])
+  carried = s.snapshot.processes.select { |row| s.carries?(row, 12_u64) }
+  assert_eq [4_u64, 8_u64, 20_u64], carried.map { |row| row.pid }
 end
 
 test "a lists what started and ended" do

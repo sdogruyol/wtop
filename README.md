@@ -47,7 +47,7 @@ Delete `%LOCALAPPDATA%\Programs\wtop` and `%APPDATA%\wtop`, and take the first o
 - 📦 **One line per program.** 26 `svchost.exe` become one, with their sum.
 - 🌳 **The process tree,** and the details of any process: path, command line, user, connections.
 - ⚡ **Catch what comes and goes.** A list of what started and ended, when, and by whom.
-- 🎯 **Act on it.** End a process or a whole program, or change its priority.
+- 🎯 **Act on it.** End a process or a whole program, suspend it for a while, or change its priority.
 - 🎨 **Six themes,** and the mouse works too.
 
 ### What was that spike?
@@ -126,6 +126,7 @@ Press `?` in wtop to see them all. These are enough to start:
 | `b` | the busiest moment: of memory or the GPU when sorted by it, of the CPU otherwise |
 | **Act** | |
 | `x` or `Delete` | end the process, or all of the program, after asking; unsaved work is lost |
+| `s` | suspend the process, or all of the program, after asking; `s` again lets it go on |
 | `<` `>` | lower or raise the priority of the process, or of all of the program |
 | **wtop itself** | |
 | `+` `-` | sample less or more often (250 ms to 5 s) |
@@ -158,6 +159,8 @@ Two readings depend on your hardware:
   too. Windows counts it from Windows 11 24H2 on; before that there is no such column. A `?` is a process
   Windows tells only administrators about.
 - What starts and ends between two samples is never seen. `-` makes the samples closer.
+- A suspended process stays so when wtop quits. What wtop itself runs in is not suspended, and no
+  terminal is: you could not press the key that lets it go on.
 - A GPU's load is that of its busiest engine.
 - A process's GPU memory is what it has there now, which may be less than what Task Manager shows: its
   numbers can add up to more than the GPU has in use.

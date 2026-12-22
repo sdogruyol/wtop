@@ -31,11 +31,12 @@ pub struct ProcessRow
   getter gpu_memory : UInt64
   getter down : Float64
   getter up : Float64
+  getter suspended : Bool
 
   def initialize(@pid : UInt64, @name : String, @threads : Int32, @cpu : Float64, @memory : UInt64, @started : UInt64,
                  @parent : UInt64 = 0_u64, @io : Float64 = 0.0, @gpu : Float64 = 0.0, @handles : Int32 = 0,
                  @priority : Int32 = 0, @gpu_memory : UInt64 = 0_u64,
-                 @down : Float64 = -1.0, @up : Float64 = -1.0)
+                 @down : Float64 = -1.0, @up : Float64 = -1.0, @suspended : Bool = false)
   end
 
   # Whether it is known what goes through its sockets.
@@ -153,7 +154,7 @@ pub def process_rows(before : Hash(UInt64, RawProcess), after : Array(RawProcess
       pid: process.pid, name: process.name, threads: process.threads, cpu: cpu, memory: process.memory,
       started: process.started, parent: process.parent, io: io, gpu: gpu[process.pid]? || 0.0,
       handles: process.handles, priority: process.priority, gpu_memory: gpu_memory[process.pid]? || 0_u64,
-      down: down, up: up
+      down: down, up: up, suspended: process.suspended
     )
   end
 end

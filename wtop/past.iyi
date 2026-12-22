@@ -19,6 +19,7 @@ struct Entry
   getter handles : Int32
   getter threads : UInt16
   getter priority : UInt8
+  getter suspended : Bool
   getter down : Float32
   getter up : Float32
 
@@ -31,6 +32,7 @@ struct Entry
     @handles = row.handles
     @threads = (row.threads > 65_535 ? 65_535 : row.threads).to_u16
     @priority = (row.priority & 0xFF).to_u8
+    @suspended = row.suspended
     @down = row.down.to_f32
     @up = row.up.to_f32
   end
@@ -39,7 +41,7 @@ struct Entry
   def like?(other : Entry) : Bool
     @cpu == other.cpu && @io == other.io && @gpu == other.gpu && @memory == other.memory && @gpu_memory == other.gpu_memory &&
       @handles == other.handles && @threads == other.threads && @priority == other.priority &&
-      @down == other.down && @up == other.up
+      @suspended == other.suspended && @down == other.down && @up == other.up
   end
 end
 
@@ -95,7 +97,7 @@ class Log
       pid: @pid, name: @name, threads: entry.threads.to_i32, cpu: entry.cpu.to_f64, memory: entry.memory.to_u64 << 10,
       started: @started, parent: @parent, io: entry.io.to_f64, gpu: entry.gpu.to_f64, handles: entry.handles,
       priority: entry.priority.to_i32, gpu_memory: entry.gpu_memory.to_u64 << 10,
-      down: entry.down.to_f64, up: entry.up.to_f64
+      down: entry.down.to_f64, up: entry.up.to_f64, suspended: entry.suspended
     )
   end
 

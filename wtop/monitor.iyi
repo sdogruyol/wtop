@@ -53,6 +53,10 @@ GROUP_NAMES = ["flat", "program", "tree"]
 # shown; the others are about a table that is not there.
 EVENT_KEYS = ["q", "Q", "a", "?", "T", "b", "[", "]", ",", ".", "+", "=", "-", "1", "2", "3", "4", "5"]
 
+# What a terminal runs in. Suspended, the window that holds wtop would not
+# take the key that lets it go on, and it need not be an ancestor of wtop.
+TERMINALS = ["windowsterminal.exe", "openconsole.exe", "conhost.exe"]
+
 INTERVALS = [250, 500, 1000, 2000, 5000]
 
 # How long the services and the users of a file are taken to stay the same,
@@ -136,11 +140,14 @@ pub class State
   getter reviewing : Bool
   getter event_offset : Int32
   @event_page : Int32
-  # The processes the person is asked about ending, as they were then.
+  # The processes the person is asked about, as they were then, and whether
+  # it is about suspending them or ending them.
   getter doomed : Array(ProcessRow)
+  getter suspending : Bool
   # What came of it, until the next key.
   getter notice : String
   @confirmed : Array(ProcessRow)
+  @halted : {Array(ProcessRow), Bool}?
   @shifted : {Array(ProcessRow), Bool}?
   @interval : Int32
   @place : Place
@@ -185,6 +192,8 @@ pub class State
     @event_offset = 0
     @event_page = 1
     @doomed = [] of ProcessRow
+    @suspending = false
+    @halted = nil
     @notice = ""
     @confirmed = [] of ProcessRow
     @shifted = nil
@@ -453,11 +462,31 @@ pub class State
     snapshot.processes.any? { |row| row.counted? }
   end
 
+  # Whether wtop, process *own*, would stop with this one: it is what wtop
+  # was started from, or a terminal.
+  def carries?(row : ProcessRow, own : UInt64) : Bool
+    return true if TERMINALS.includes?(row.name.downcase)
+    child = @past.last.processes.find { |other| other.pid == own }
+    while child.is_a?(ProcessRow)
+      young = child
+      child = @past.last.processes.find { |other| other.pid == young.parent && older?(other, young) }
+      return true if child.is_a?(ProcessRow) && child.same?(row)
+    end
+    false
+  end
+
   # The processes to end, once, after the person said yes.
   def take_confirmed : Array(ProcessRow)
     rows = @confirmed
     @confirmed = [] of ProcessRow
     rows
+  end
+
+  # The processes to suspend, or to let go on, once.
+  def take_halted : {Array(ProcessRow), Bool}?
+    halted = @halted
+    @halted = nil
+    halted
   end
 
   # The processes whose priority is to change, and whether up, once.
@@ -516,7 +545,13 @@ pub class State
       # Only y is a yes. The mouse is no answer: letting go of a button is
       # an event too.
       return true if key.is_mouse?
-      @confirmed = @doomed if key.kind == KeyKind::Char && key.text.downcase == "y"
+      if key.kind == KeyKind::Char && key.text.downcase == "y"
+        if @suspending
+          @halted = {@doomed, true}
+        else
+          @confirmed = @doomed
+        end
+      end
       @doomed = [] of ProcessRow
       return true
     end
@@ -587,6 +622,7 @@ pub class State
     when "e"      then group_by(Grouping::Tree)
     when "f", "/" then @editing = true
     when "x"      then ask
+    when "s"      then halt
     when "a"
       @reviewing = !@reviewing
       @event_offset = 0
@@ -695,6 +731,21 @@ pub class State
   private def ask : Nil
     line = current
     @doomed = line.members if line.is_a?(Line)
+    @suspending = false
+    nil
+  end
+
+  # Suspends after asking, and lets go on without. One suspended twice would
+  # have to be let go twice.
+  private def halt : Nil
+    line = current
+    return unless line.is_a?(Line)
+    if line.row.suspended
+      @halted = {line.members, false}
+    else
+      @doomed = line.members.reject { |row| row.suspended }
+      @suspending = true
+    end
     nil
   end
 
@@ -865,6 +916,7 @@ pub class State
     gpu_memory = 0_u64
     down = -1.0
     up = -1.0
+    suspended = true
     rows.each do |row|
       threads += row.threads
       handles += row.handles
@@ -873,6 +925,7 @@ pub class State
       io += row.io
       gpu += row.gpu
       gpu_memory += row.gpu_memory
+      suspended = false unless row.suspended
       if row.counted?
         # What is known of some is worth telling.
         down = (down < 0.0 ? 0.0 : down) + row.down
@@ -883,7 +936,7 @@ pub class State
     ProcessRow.new(
       pid: first.pid, name: first.name, threads: threads, cpu: cpu, memory: memory, started: first.started,
       parent: first.parent, io: io, gpu: gpu > 100.0 ? 100.0 : gpu, handles: handles, priority: first.priority,
-      gpu_memory: gpu_memory, down: down, up: up
+      gpu_memory: gpu_memory, down: down, up: up, suspended: suspended
     )
   end
 

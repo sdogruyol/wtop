@@ -1,7 +1,7 @@
 module tests/end_process_test
 
 import std/process::{Process, ChildProcess, Redirect}
-import wtop/winapi::{EndError, Native, end_process, process_details, shift_priority}
+import wtop/winapi::{EndError, Native, end_process, process_details, shift_priority, suspend_process}
 
 # A program that would run for a minute if nobody ended it.
 def victim : ChildProcess
@@ -77,6 +77,27 @@ test "a process's path and command line are its own, and not another's" do
   assert details.command.includes?("-n 60 127.0.0.1"), details.command
   assert !details.user.empty?
   assert_eq "", process_details(pid, started(pid) - 1_u64).path
+  child.kill
+  child.wait
+end
+
+def suspended?(pid : UInt64) : Bool
+  found = Native.new.processes.or_panic.find { |process| process.pid == pid }
+  !found.nil? && found.suspended
+end
+
+test "a process is suspended, and goes on" do
+  child = victim
+  pid = child.pid.to_u64
+  at = started(pid)
+  assert !suspended?(pid)
+  assert_eq "it has already ended", reason(suspend_process(pid, at - 1_u64, true))
+  assert !suspended?(pid)
+  assert_eq "ended", reason(suspend_process(pid, at, true))
+  assert suspended?(pid)
+  assert_eq "ended", reason(suspend_process(pid, at, false))
+  assert !suspended?(pid)
+  assert_eq "this is wtop", reason(suspend_process(Process.pid.to_u64, 0_u64, true))
   child.kill
   child.wait
 end

@@ -41,6 +41,7 @@ KEYS = [
   {"f  /", "by name, service, pid, :port or C:\\file"},
   {"Enter", "details of the process"},
   {"x  Delete", "end it, after asking"},
+  {"s", "suspend it, or let it go on"},
   {"<  >", "lower or raise its priority"},
   {"Space", "hold the picture still"},
   {"a", "what started and ended"},
@@ -520,19 +521,20 @@ end
 def name_cell(state : State, line : Line, width : Int32) : String
   count = line.members.size > 1 ? " ×#{line.members.size}" : ""
   branch = line.branch.size > width // 2 ? "… " : line.branch
-  name = cut(plain(line.row.name), width - branch.size - count.size)
+  halted = line.row.suspended ? "  suspended" : ""
+  name = cut(plain(line.row.name), width - branch.size - count.size - halted.size)
   # Looking for a port, the ports are what to see.
   if state.by_port?
     open = state.ports(line, true) + state.ports(line, false).reject { |port| state.ports(line, true).includes?(port) }
-    count += "  " + cut(open.map { |port| ":#{port}" }.join(" "), width - branch.size - width_of(name) - count.size - 2)
+    count += "  " + cut(open.map { |port| ":#{port}" }.join(" "), width - branch.size - width_of(name) - halted.size - count.size - 2)
   end
   # What a process with a name like svchost.exe is there for.
-  room = width - branch.size - width_of(name) - 2
+  room = width - branch.size - width_of(name) - halted.size - 2
   if count.empty? && room >= 6
     titles = state.services(line).map { |service| service.title }
     count = "  " + cut(plain(titles.join(", ")), room) unless titles.empty?
   end
-  fit(paint(branch, Palette.empty) + name + paint(count, Palette.dim), width)
+  fit(paint(branch, Palette.empty) + name + paint(halted, Palette.warning) + paint(count, Palette.dim), width)
 end
 
 # One row of graph as tall as the most it shows, and 4% at least.
@@ -619,9 +621,11 @@ end
 def footer(state : State, width : Int32) : String
   doomed = state.doomed
   if !doomed.empty?
-    keys = doomed.size == 1 ? " y end it, any other key keeps it " : " y end them, any other key keeps them "
+    verb = state.suspending ? "suspend" : "end"
+    them = doomed.size == 1 ? "it" : "them"
+    keys = " y #{verb} #{them}, any other key #{state.suspending ? "lets #{them} run" : "keeps #{them}"} "
     name = plain(doomed[0].name)
-    question = doomed.size == 1 ? " End #{name} (#{doomed[0].pid})?" : " End all #{doomed.size} processes of #{name}?"
+    question = doomed.size == 1 ? " #{verb.capitalize} #{name} (#{doomed[0].pid})?" : " #{verb.capitalize} all #{doomed.size} processes of #{name}?"
     return paint(fit(question, width - keys.size), Palette.warning, true) + paint(keys, Palette.dim)
   end
   return paint(fit(" " + state.notice, width), Palette.warning) unless state.notice.empty?

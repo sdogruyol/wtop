@@ -14,6 +14,8 @@ lib ::LibWtopNt
   # Class 60 is ProcessCommandLineInformation, 114 is
   # ProcessNetworkIoCounters, which came with Windows 11 24H2.
   fun NtQueryInformationProcess(process : Void*, kind : UInt32, info : Void*, length : UInt32, needed : UInt32*) : Int32
+  fun NtSuspendProcess(process : Void*) : Int32
+  fun NtResumeProcess(process : Void*) : Int32
 end
 
 lib ::LibWtopKernel
@@ -75,7 +77,7 @@ end
 # the number Task Manager shows; *moved* is every byte it read or wrote, to
 # disks, pipes and the network alike. *received* and *sent* are what went
 # through its sockets, if it is *counted*: Windows does not tell of every
-# process.
+# process. One is *suspended* when all its threads are.
 pub struct RawProcess
   getter pid : UInt64
   getter parent : UInt64
@@ -90,10 +92,12 @@ pub struct RawProcess
   getter counted : Bool
   getter received : UInt64
   getter sent : UInt64
+  getter suspended : Bool
 
   def initialize(@pid : UInt64, @name : String, @threads : Int32, @started : UInt64, @cpu_time : UInt64,
                  @memory : UInt64, @parent : UInt64 = 0_u64, @handles : Int32 = 0, @priority : Int32 = 0,
-                 @moved : UInt64 = 0_u64, @counted : Bool = false, @received : UInt64 = 0_u64, @sent : UInt64 = 0_u64)
+                 @moved : UInt64 = 0_u64, @counted : Bool = false, @received : UInt64 = 0_u64, @sent : UInt64 = 0_u64,
+                 @suspended : Bool = false)
   end
 end
 
@@ -154,10 +158,12 @@ NETWORK_COUNTERS       =                114_u32
 PROCESSOR_PERFORMANCE  =                  8_u32
 STATUS_LENGTH_MISMATCH =            -1073741820
 CORE_RECORD            =                     48
+PROCESS_RECORD         =                    256
+THREAD_RECORD          =                     80
 HKEY_LOCAL_MACHINE     = 0xFFFFFFFF80000002_u64
 ANY_TYPE               =             0xFFFF_u32
 
-# Why a process was not ended, or its priority not changed.
+# Why a process was not ended or suspended, or its priority not changed.
 pub struct EndError
   getter reason : String
 
@@ -173,6 +179,7 @@ end
 
 PROCESS_TERMINATE                 =    0x1_u32
 PROCESS_SET_INFORMATION           =  0x200_u32
+PROCESS_SUSPEND_RESUME            =  0x800_u32
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000_u32
 ERROR_ACCESS_DENIED               =          5
 ERROR_INVALID_PARAMETER           =         87
@@ -189,6 +196,18 @@ pub def end_process(pid : UInt64, started : UInt64) : Nil | EndError
   return objection if objection.is_a?(EndError)
   return refusal if LibWtopKernel.TerminateProcess(process, 1) == 0
   nil
+end
+
+# Stops process *pid* where it is, or lets it go on, with the same care.
+pub def suspend_process(pid : UInt64, started : UInt64, suspended : Bool) : Nil | EndError
+  return EndError.new("this is wtop") if pid == LibWtopKernel.GetCurrentProcessId.to_u64
+  process = LibWtopKernel.OpenProcess(PROCESS_SUSPEND_RESUME | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid.to_u32)
+  return refusal if process.address == 0_u64
+  defer LibWtopKernel.CloseHandle(process)
+  objection = untouchable(process, started)
+  return objection if objection.is_a?(EndError)
+  status = suspended ? LibWtopNt.NtSuspendProcess(process) : LibWtopNt.NtResumeProcess(process)
+  status < 0 ? EndError.new("Windows refused, with status #{status}") : nil
 end
 
 # Why *process* is to be left alone, if it is: it is not the one that started
@@ -333,7 +352,7 @@ pub class Native
     list = Array(RawProcess).new(512)
     present = Hash(UInt64, Known).new
     offset = 0
-    while offset + 256 <= length
+    while offset + PROCESS_RECORD <= length
       record = @buffer + offset
       pid = word(record, 80)
       if pid != 0_u64
@@ -359,7 +378,8 @@ pub class Native
           moved: word(record, 232) + word(record, 240),
           counted: counted,
           received: counted ? @traffic[0] : 0_u64,
-          sent: counted ? @traffic[1] : 0_u64
+          sent: counted ? @traffic[1] : 0_u64,
+          suspended: suspended?(record, threads)
         )
       end
       step = half(record, 0, 32).to_i32
@@ -385,6 +405,16 @@ pub class Native
     return false if process.address == 0_u64
     needed = 0_u32
     LibWtopNt.NtQueryInformationProcess(process, NETWORK_COUNTERS, @traffic.as(Void*), 16_u32, pointerof(needed)) >= 0
+  end
+
+  # Whether every thread waits, state 5, because it is suspended, reason 5.
+  # Most processes say no with the first one.
+  private def suspended?(record : Pointer(UInt8), threads : Int32) : Bool
+    threads.times do |i|
+      thread = record + PROCESS_RECORD + i * THREAD_RECORD
+      return false if half(thread, 68, 32) != 5_u32 || half(thread, 72, 32) != 5_u32
+    end
+    threads > 0
   end
 
   # Every logical processor in this processor group.

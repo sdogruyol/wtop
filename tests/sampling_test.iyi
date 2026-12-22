@@ -39,7 +39,7 @@ end
 test "a process's traffic is a rate, and not known where Windows does not tell" do
   before = {1_u64 => RawProcess.new(1_u64, "a", 1, 7_u64, 0_u64, 0_u64, counted: true, received: 1000_u64, sent: 10_u64)}
   after = [
-    RawProcess.new(1_u64, "a", 1, 7_u64, 0_u64, 0_u64, counted: true, received: 5000_u64, sent: 30_u64),
+    RawProcess.new(1_u64, "a", 1, 7_u64, 0_u64, 0_u64, counted: true, received: 5000_u64, sent: 30_u64, suspended: true),
     RawProcess.new(2_u64, "new", 1, 9_u64, 0_u64, 0_u64, counted: true, received: 99_u64, sent: 99_u64),
     RawProcess.new(3_u64, "closed", 1, 7_u64, 0_u64, 0_u64),
   ]
@@ -47,6 +47,7 @@ test "a process's traffic is a rate, and not known where Windows does not tell" 
   assert_eq [2000.0, 0.0, -1.0], rows.map { |row| row.down }
   assert_eq [2010.0, 0.0, -1.0], rows.map { |row| row.traffic }
   assert_eq [true, true, false], rows.map { |row| row.counted? }
+  assert_eq [true, false, false], rows.map { |row| row.suspended }
 end
 
 test "a disk is busy while it is not idle, and a new one has done nothing" do
