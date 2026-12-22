@@ -1,0 +1,199 @@
+# The pieces a panel is made of: braille graphs, meters, boxes with a title
+# in the border, and the screen that writes only the rows that changed.
+module wintop/drawing
+
+import std/int
+import std/float
+import std/text
+import itui/src/tui::{Ansi, Color, Terminal}
+
+# wintop's colours.
+pub struct Palette
+  def self.cpu : Color
+    Color.hex("#10B981")
+  end
+
+  def self.memory : Color
+    Color.hex("#F59E0B")
+  end
+
+  def self.processes : Color
+    Color.hex("#E11D48")
+  end
+
+  def self.text : Color
+    Color.hex("#F8FAFC")
+  end
+
+  def self.dim : Color
+    Color.hex("#94A3B8")
+  end
+
+  def self.empty : Color
+    Color.hex("#334155")
+  end
+
+  # Green at 0, yellow at half, red at 100.
+  def self.load(percent : Float64) : Color
+    p = percent < 0.0 ? 0.0 : (percent > 100.0 ? 100.0 : percent)
+    if p < 50.0
+      blend(16, 185, 129, 250, 204, 21, p / 50.0)
+    else
+      blend(250, 204, 21, 239, 68, 68, (p - 50.0) / 50.0)
+    end
+  end
+
+  private def self.blend(r0 : Int32, g0 : Int32, b0 : Int32, r1 : Int32, g1 : Int32, b1 : Int32, t : Float64) : Color
+    Color.rgb(step(r0, r1, t), step(g0, g1, t), step(b0, b1, t))
+  end
+
+  private def self.step(from : Int32, to : Int32, t : Float64) : Int32
+    from + ((to - from).to_f64 * t).round.to_i
+  end
+end
+
+pub def paint(text : String, color : Color, bold : Bool = false) : String
+  return text if text.empty?
+  codes = [] of String
+  codes << "1" if bold
+  codes << color.fg_sgr
+  Ansi.wrap(text, codes)
+end
+
+# *text* in exactly *width* columns.
+pub def fit(text : String, width : Int32) : String
+  return "" if width <= 0
+  Ansi.pad_visible(Ansi.truncate_visible(text, width), width)
+end
+
+# *left* and *right* at the two ends of *width* columns.
+pub def spread(left : String, right : String, width : Int32) : String
+  gap = width - Ansi.visible_width(left) - Ansi.visible_width(right)
+  return fit(left, width) if gap < 1
+  left + " " * gap + right
+end
+
+# A filled braille graph of *values*, each 0 to 100, the newest at the right
+# edge: *height* rows of *width* columns, two values to a column and four
+# steps to a row.
+pub def graph(values : Array(Float64), width : Int32, height : Int32) : Array(String)
+  rows = [] of String
+  return rows if width <= 0 || height <= 0
+  steps = height * 4
+  start = values.size - width * 2
+  row = 0
+  while row < height
+    # The steps below this row's lowest dot.
+    base = (height - 1 - row) * 4
+    line = String.build do |io|
+      column = 0
+      while column < width
+        left = level(values, start + column * 2, steps) - base
+        right = level(values, start + column * 2 + 1, steps) - base
+        io << braille(left, right)
+        column += 1
+      end
+    end
+    rows << paint(line, Palette.load((base + 4).to_f64 * 100.0 / steps.to_f64))
+    row += 1
+  end
+  rows
+end
+
+# How many steps tall a value stands. Any load at all shows a dot.
+def level(values : Array(Float64), index : Int32, steps : Int32) : Int32
+  return 0 if index < 0 || index >= values.size
+  value = values[index]
+  return 0 if value <= 0.0
+  tall = (value * steps.to_f64 / 100.0).round.to_i
+  tall < 1 ? 1 : (tall > steps ? steps : tall)
+end
+
+# The character whose left column has *left* dots and right column *right*,
+# counted from the bottom. An empty one is a space.
+pub def braille(left : Int32, right : Int32) : String
+  bits = 0
+  bits |= 0x40 if left >= 1
+  bits |= 0x04 if left >= 2
+  bits |= 0x02 if left >= 3
+  bits |= 0x01 if left >= 4
+  bits |= 0x80 if right >= 1
+  bits |= 0x20 if right >= 2
+  bits |= 0x10 if right >= 3
+  bits |= 0x08 if right >= 4
+  return " " if bits == 0
+  # U+2800 + bits, in UTF-8.
+  String.new([0xE2_u8, (0xA0 | (bits >> 6)).to_u8, (0x80 | (bits & 0x3F)).to_u8])
+end
+
+# A bar of *width* squares, *percent* of them lit.
+pub def meter(percent : Float64, width : Int32) : String
+  return "" if width <= 0
+  lit = (percent * width.to_f64 / 100.0).round.to_i
+  lit = 0 if lit < 0
+  lit = width if lit > width
+  String.build do |io|
+    lit.times do |i|
+      io << paint("■", Palette.load((i + 1).to_f64 * 100.0 / width.to_f64))
+    end
+    io << paint("■" * (width - lit), Palette.empty)
+  end
+end
+
+# *lines* in a rounded box of *width* by *height*, *title* and *note* in its
+# top edge. Lines past the box are left out and missing ones are blank.
+pub def panel(title : String, note : String, lines : Array(String), width : Int32, height : Int32, color : Color) : Array(String)
+  inner = width - 2
+  heading = "─ " + title + " "
+  tail = note.empty? ? "" : " " + note + " ─"
+  if heading.size + tail.size > inner
+    tail = ""
+    heading = fit(heading, inner) if heading.size > inner
+  end
+  rule = "─" * (inner - heading.size - tail.size)
+  wall = paint("│", color)
+
+  rows = [] of String
+  rows << paint("╭", color) + paint(heading, Palette.text, true) + paint(rule, color) + paint(tail, Palette.dim) + paint("╮", color)
+  (height - 2).times do |i|
+    line = i < lines.size ? lines[i] : ""
+    rows << wall + fit(line, inner) + wall
+  end
+  rows << paint("╰" + "─" * inner + "╯", color)
+  rows
+end
+
+# The terminal's rows as they were last written.
+pub class Screen
+  @shown : Array(String)
+
+  def initialize
+    @shown = [] of String
+  end
+
+  # Forgets what is shown, so the next frame is written whole.
+  def reset : Nil
+    @shown = [] of String
+    STDOUT.write(Terminal::CLEAR_SCREEN)
+  end
+
+  def draw(lines : Array(String)) : Nil
+    written = changes(lines)
+    STDOUT.write(written) unless written.empty?
+  end
+
+  # What turns the last frame into *lines*. The rows fill the terminal's
+  # width, so nothing is left over to erase. 2026 asks the terminal to show
+  # the frame at once; one that does not know it ignores it.
+  def changes(lines : Array(String)) : String
+    written = String.build do |io|
+      lines.each_with_index do |line, i|
+        if i >= @shown.size || @shown[i] != line
+          io << "\e[" << (i + 1).to_s << ";1H" << line
+        end
+      end
+    end
+    @shown = lines
+    written.empty? ? "" : "\e[?2026h" + written + "\e[?2026l"
+  end
+end

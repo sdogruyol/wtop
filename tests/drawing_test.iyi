@@ -1,0 +1,56 @@
+module tests/drawing_test
+
+import itui/src/tui::{Ansi}
+import wintop/drawing::{Screen, Palette, braille, fit, graph, meter, panel, spread}
+
+def plain(lines : Array(String)) : Array(String)
+  lines.map { |line| Ansi.strip(line) }
+end
+
+test "braille fills each column from the bottom" do
+  assert_eq " ", braille(0, 0)
+  assert_eq "⡀", braille(1, 0)
+  assert_eq "⢸", braille(0, 4)
+  assert_eq "⣿", braille(4, 4)
+  assert_eq "⣿", braille(9, 9)
+end
+
+test "a graph keeps the newest value at the right edge" do
+  assert_eq ["  ⢸"], plain(graph([100.0], 3, 1))
+  assert_eq ["⣿"], plain(graph([0.0, 0.0, 100.0, 100.0], 1, 1))
+end
+
+test "a graph stacks its rows, and a small load still shows" do
+  assert_eq [" ", "⣿"], plain(graph([50.0, 50.0], 1, 2))
+  assert_eq [" ", "⣀"], plain(graph([0.1, 0.1], 1, 2))
+end
+
+test "a meter keeps its width whatever it is given" do
+  [-5.0, 0.0, 33.0, 100.0, 250.0].each do |load|
+    assert_eq 10, Ansi.visible_width(meter(load, 10))
+  end
+end
+
+test "fit and spread fill exactly their width" do
+  assert_eq "ab  ", fit("ab", 4)
+  assert_eq "abc…", fit("abcdef", 4)
+  assert_eq "a  b", spread("a", "b", 4)
+  assert_eq 4, Ansi.visible_width(spread("abc", "def", 4))
+end
+
+test "a panel is its size, however long the title and the lines" do
+  ["t", "a title much longer than the panel is"].each do |title|
+    rows = plain(panel(title, "note", ["x" * 50, "y"], 20, 6, Palette.cpu))
+    assert_eq 6, rows.size
+    rows.each { |row| assert_eq 20, row.size }
+  end
+end
+
+test "the screen writes only the rows that changed" do
+  screen = Screen.new
+  first = screen.changes(["one", "two"])
+  assert first.includes?("\e[1;1Hone")
+  assert first.includes?("\e[2;1Htwo")
+  assert_eq "\e[?2026h\e[2;1HTWO\e[?2026l", screen.changes(["one", "TWO"])
+  assert_eq "", screen.changes(["one", "TWO"])
+end
