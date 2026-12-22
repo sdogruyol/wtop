@@ -7,7 +7,7 @@ import std/int
 import std/float
 import wtop/coretemp::{cpu_temperature}
 import wtop/counters::{CounterSet, GpuInfo}
-import wtop/devices::{AdapterTotals, DiskTotals, adapters, disks}
+import wtop/devices::{AdapterTotals, DiskTotals, Network, disks}
 import wtop/winapi::{Native, NativeError, CoreTimes, RawProcess, MemoryInfo}
 
 # A process between two readings. *cpu* is its share of the whole machine
@@ -171,6 +171,7 @@ pub class Sampler
   @processes : Hash(UInt64, RawProcess)
   @disks : Array(DiskTotals)
   @adapters : Array(AdapterTotals)
+  @network : Network
   @counters : CounterSet?
   @mhz : Int32
   getter cpu_name : String
@@ -182,6 +183,7 @@ pub class Sampler
     @processes = Hash(UInt64, RawProcess).new
     @disks = [] of DiskTotals
     @adapters = [] of AdapterTotals
+    @network = Network.new
     @counters = nil
     @mhz = @native.cpu_mhz
     @cpu_name = @native.cpu_name
@@ -195,7 +197,7 @@ pub class Sampler
     processes = @native.processes!
     memory = @native.memory!
     drives = disks
-    links = adapters
+    links = @network.read
     first = @time == 0_u64
     seconds = first ? 0.0 : gained(@time, time) / 10_000_000.0
 

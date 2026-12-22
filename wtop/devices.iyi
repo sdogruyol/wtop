@@ -20,6 +20,8 @@ end
 @[Link("iphlpapi")]
 lib ::LibWtopNetwork
   fun GetIfTable2(table : Void**) : UInt32
+  fun GetIfEntry2(row : Void*) : UInt32
+  fun GetTickCount64 : UInt64
   fun FreeMibTable(table : Void*) : Void
 end
 
@@ -64,6 +66,9 @@ ROW_STATUS   = 1156
 ROW_RECEIVED = 1208
 ROW_SENT     = 1280
 
+# How long a new adapter may go unseen, in milliseconds.
+LOOK_AGAIN = 5000_u64
+
 pub def disks : Array(DiskTotals)
   list = [] of DiskTotals
   mask = LibWtopDisk.GetLogicalDrives
@@ -98,25 +103,60 @@ def performance(letter : String) : {UInt64, UInt64, UInt64, UInt64}
   {answer[0], answer[1], answer[4], answer[7]}
 end
 
-# The adapters that are hardware and up. A tunnel's traffic passes through
-# one of them and would be counted twice.
-pub def adapters : Array(AdapterTotals)
-  list = [] of AdapterTotals
-  table = Pointer(Void).new(0_u64)
-  return list if LibWtopNetwork.GetIfTable2(pointerof(table)) != 0_u32
-  defer LibWtopNetwork.FreeMibTable(table)
-  bytes = table.as(UInt8*)
-  count = bytes.as(Pointer(UInt32)).value.to_i32
-  count.times do |i|
-    row = bytes + 8 + i * ROW_SIZE
-    next if row[ROW_FLAGS] & 1_u8 == 0_u8
-    next if (row + ROW_STATUS).as(Pointer(UInt32)).value != 1_u32
-    list << AdapterTotals.new(
-      row.as(Pointer(UInt64)).value,
-      narrow_until_zero((row + ROW_ALIAS).as(Pointer(UInt16)), 256),
-      (row + ROW_RECEIVED).as(Pointer(UInt64)).value,
-      (row + ROW_SENT).as(Pointer(UInt64)).value
-    )
+# The network adapters. Windows lists every filter and tunnel as one too,
+# some dozens of them, so those that are hardware are looked up now and then
+# and asked for one by one between.
+pub class Network
+  @ids : Array(UInt64)
+  @row : Pointer(UInt8)
+  # When they were looked up, in milliseconds since boot.
+  @looked : UInt64?
+
+  def initialize
+    @ids = [] of UInt64
+    @row = Pointer(UInt8).malloc(ROW_SIZE.to_u64)
+    @looked = nil
   end
-  list
+
+  # Those that are up. A tunnel's traffic passes through one of them and
+  # would be counted twice.
+  def read : Array(AdapterTotals)
+    now = LibWtopNetwork.GetTickCount64
+    looked = @looked
+    if looked.nil? || now - looked >= LOOK_AGAIN
+      @ids = hardware
+      @looked = now
+    end
+    list = [] of AdapterTotals
+    @ids.each do |id|
+      ROW_SIZE.times { |i| @row[i] = 0_u8 }
+      @row.as(Pointer(UInt64)).value = id
+      if LibWtopNetwork.GetIfEntry2(@row.as(Void*)) != 0_u32
+        # It was unplugged.
+        @looked = nil
+        next
+      end
+      next if (@row + ROW_STATUS).as(Pointer(UInt32)).value != 1_u32
+      list << AdapterTotals.new(
+        id,
+        narrow_until_zero((@row + ROW_ALIAS).as(Pointer(UInt16)), 256),
+        (@row + ROW_RECEIVED).as(Pointer(UInt64)).value,
+        (@row + ROW_SENT).as(Pointer(UInt64)).value
+      )
+    end
+    list
+  end
+
+  private def hardware : Array(UInt64)
+    ids = [] of UInt64
+    table = Pointer(Void).new(0_u64)
+    return ids if LibWtopNetwork.GetIfTable2(pointerof(table)) != 0_u32
+    defer LibWtopNetwork.FreeMibTable(table)
+    bytes = table.as(UInt8*)
+    bytes.as(Pointer(UInt32)).value.to_i32.times do |i|
+      row = bytes + 8 + i * ROW_SIZE
+      ids << row.as(Pointer(UInt64)).value if row[ROW_FLAGS] & 1_u8 != 0_u8
+    end
+    ids
+  end
 end
