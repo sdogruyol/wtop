@@ -51,6 +51,7 @@ Delete `%LOCALAPPDATA%\Programs\wtop` and `%APPDATA%\wtop`, and take the first o
 - ⚡ **Catch what comes and goes.** A list of what started and ended, when, and by whom.
 - 🎯 **Act on it.** End a process, or all it started. Suspend it for a while, or change its priority.
 - 🎨 **Six themes,** and the mouse works too.
+- 🪶 **Light.** 7 MB of memory after five minutes, and less than 1% of one core.
 
 ### What was that spike?
 
