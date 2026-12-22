@@ -1,5 +1,5 @@
 # What only the performance counters and the graphics driver know: how busy
-# the GPU is, and for whom, and how fast the processor runs.
+# the GPU is, and for whom, how fast the processor runs, and on how much power.
 
 @[Unsafe("reads performance counters through pdh and NVIDIA's nvml.dll")]
 module wintop/counters
@@ -50,12 +50,20 @@ def c_function(type : T.class, address : Pointer(Void)) : T forall T
 end
 
 # One counter instance: its name and its value.
-struct Reading
+pub struct Reading
   getter name : String
   getter value : Float64
 
   def initialize(@name : String, @value : Float64)
   end
+end
+
+# The watts of every processor package. The same meters count its cores and
+# its graphics again, which are left out; they speak in milliwatts.
+pub def package_watts(meters : Array(Reading)) : Int32
+  total = 0.0
+  meters.each { |meter| total += meter.value if meter.name.downcase.ends_with?("_pkg") }
+  (total / 1000.0).round.to_i
 end
 
 FORMAT_DOUBLE   =             0x8200_u32 # PDH_FMT_DOUBLE, not capped at 100
@@ -72,6 +80,7 @@ pub class CounterSet
   @engines : Pointer(Void)
   @memory : Pointer(Void)
   @clock : Pointer(Void)
+  @energy : Pointer(Void)
   @items : Pointer(UInt8)
   @capacity : UInt32
   @name : String
@@ -84,6 +93,8 @@ pub class CounterSet
   getter loads : Hash(UInt64, Float64)
   # The processor's speed as a percentage of its rated one, 0 if unknown.
   getter speed : Float64
+  # What the processor draws, 0 if unknown.
+  getter watts : Int32
   getter gpu : GpuInfo?
 
   def initialize
@@ -92,6 +103,7 @@ pub class CounterSet
     @engines = none
     @memory = none
     @clock = none
+    @energy = none
     @device = none
     @ask_temperature = none
     @ask_power = none
@@ -101,6 +113,7 @@ pub class CounterSet
     @total = 0_u64
     @loads = Hash(UInt64, Float64).new
     @speed = 0.0
+    @watts = 0
     @gpu = nil
     query = none
     if LibWintopPdh.PdhOpenQueryW(Pointer(UInt16).new(0_u64), 0_u64, pointerof(query)) == 0_u32
@@ -108,6 +121,7 @@ pub class CounterSet
       @engines = counter("\\GPU Engine(*)\\Utilization Percentage")
       @memory = counter("\\GPU Adapter Memory(*)\\Dedicated Usage")
       @clock = counter("\\Processor Information(_Total)\\% Processor Performance")
+      @energy = counter("\\Energy Meter(*)\\Power")
     end
     find_adapter
     find_nvml
@@ -119,6 +133,7 @@ pub class CounterSet
     return if LibWintopPdh.PdhCollectQueryData(@query) != 0_u32
     speeds = values(@clock)
     @speed = speeds.empty? ? 0.0 : speeds[0].value
+    @watts = package_watts(values(@energy))
 
     loads = Hash(UInt64, Float64).new
     engines = Hash(String, Float64).new

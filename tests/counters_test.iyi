@@ -1,0 +1,13 @@
+module tests/counters_test
+
+import wintop/counters::{Reading, package_watts}
+
+test "a processor's power is its package's, with nothing counted twice" do
+  meters = [
+    Reading.new("RAPL_Package0_PKG", 44_284.4), Reading.new("RAPL_Package0_PP0", 42_359.1),
+    Reading.new("RAPL_Package0_DRAM", 3_000.0), Reading.new("_Total", 90_000.0),
+  ]
+  assert_eq 44, package_watts(meters)
+  assert_eq 64, package_watts(meters + [Reading.new("rapl_package1_pkg", 20_000.0)])
+  assert_eq 0, package_watts([Reading.new("_Total", 90_000.0)])
+end

@@ -145,16 +145,18 @@ def cpu_panel(state : State, width : Int32, height : Int32) : Array(String)
   panel(state.cpu_name.strip, note, lines, width, height, state.paused ? Palette.warning : Palette.cpu)
 end
 
-# The load, and of the speed and the temperature what is known and fits in
-# *room*: the speed goes first.
+# The load, and of the speed, the temperature and the power what is known and
+# fits in *room*: the temperature goes last, the power first.
 def processor_line(snapshot : Snapshot, room : Int32) : String
   load = "#{percent(snapshot.cpu)}%"
   speed = snapshot.mhz > 0 ? sprintf("  %.2f GHz", snapshot.mhz.to_f64 / 1000.0) : ""
   heat = snapshot.temperature > 0 ? "  #{snapshot.temperature} °C" : ""
+  power = snapshot.watts > 0 ? "  #{snapshot.watts} W" : ""
+  power = "" if load.size + speed.size + heat.size + power.size > room
   speed = "" if load.size + speed.size + heat.size > room
   heat = "" if load.size + heat.size > room
   paint(load, Palette.load(snapshot.cpu), true) + paint(speed, Palette.dim) +
-    paint(heat, Palette.heat(snapshot.temperature))
+    paint(heat, Palette.heat(snapshot.temperature)) + paint(power, Palette.dim)
 end
 
 # The processors in as many columns as they need, each with the widest meter

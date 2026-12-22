@@ -56,6 +56,8 @@ The sorting, the view and the interval are kept in `%APPDATA%\wintop\settings`.
 - The processor's temperature is that of its hottest core, and is shown while
   [Core Temp](https://www.alcpu.com/CoreTemp/) runs: Windows has no reading of
   its own that can be trusted, and the sensor takes a driver to read.
+- The processor's power is that of the whole package, as the processor itself
+  meters it. It is left out where Windows has no such meter.
 - The network is the sum of the hardware adapters; a VPN's traffic is counted
   on the adapter that carries it.
 
