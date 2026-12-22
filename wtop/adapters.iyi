@@ -21,6 +21,7 @@ end
 lib ::LibWtopLoader
   fun LoadLibraryExW(name : UInt16*, file : Void*, flags : UInt32) : Void*
   fun GetProcAddress(library : Void*, name : UInt8*) : Void*
+  fun GetTickCount64 : UInt64
 end
 
 # A graphics adapter. *id* is the LUID Windows gives it until it goes, by
@@ -72,6 +73,9 @@ HYBRID_INTEGRATED =  0x20_u32
 INDIRECT_DISPLAY  =  0x40_u32
 COMPUTE_ONLY      = 0x800_u32
 
+# How long an answer about a limit is waited for, in milliseconds.
+PATIENCE = 2000_u64
+
 ADAPTER_RECORD  =        20
 SEARCH_SYSTEM32 = 0x800_u32
 
@@ -95,17 +99,29 @@ def c_function(type : T.class, address : Pointer(Void)) : T forall T
   pointerof(pair).as(Pointer(T)).value
 end
 
+# A process that was started to learn the limit of adapter *id*, and when.
+struct Question
+  getter id : UInt64
+  getter child : ChildProcess
+  getter since : UInt64
+
+  def initialize(@id : UInt64, @child : ChildProcess, @since : UInt64)
+  end
+end
+
 pub class AdapterList
   # What was learnt of each, nil for what is no GPU.
   @known : Hash(UInt64, Adapter?)
   # The most each NVIDIA GPU may draw, in milliwatts, 0 if it is not known.
   @limits : Hash(UInt64, Int32)
+  @question : Question?
 
   # *program* is the path of wtop, which answers --nvidia-limit; without it
   # their power is a percentage.
   def initialize(@program : String = "")
     @known = Hash(UInt64, Adapter?).new
     @limits = Hash(UInt64, Int32).new
+    @question = nil
   end
 
   # The GPUs there are now, those with the most memory of their own first.
@@ -146,8 +162,13 @@ pub class AdapterList
     answered = ask(handle, PERFORMANCE, data, 64)
     LibWtopGraphics.D3DKMTCloseAdapter(pointerof(handle))
     return Sensors.new unless answered
-    watts = adapter.vendor == NVIDIA ? nvidia_watts(adapter, half(data, 52)) : 0
-    readings(half(data, 56), half(data, 48), half(data, 52), watts)
+    power = half(data, 52)
+    return readings(half(data, 56), half(data, 48), power) if adapter.vendor != NVIDIA || @program.empty?
+    limit = limit_of(adapter)
+    # A percentage for the moment until watts are known would only puzzle.
+    return readings(half(data, 56), half(data, 48), 0_u32) if limit.nil?
+    watts = power < 2000_u32 ? (power.to_f64 * limit.to_f64 / 1_000_000.0).round.to_i : 0
+    readings(half(data, 56), half(data, 48), power, watts)
   end
 
   private def describe(id : UInt64, handle : UInt32) : Adapter?
@@ -184,33 +205,32 @@ pub class AdapterList
   end
 
   # Windows says its power as a share of the most it may draw, which is asked
-  # for once, when a GPU of theirs is first awake.
-  private def nvidia_watts(adapter : Adapter, tenths : UInt32) : Int32
-    limit = @limits[adapter.id]?
-    if limit.nil?
-      limit = @program.empty? ? 0 : asked_limit(slot(adapter))
-      @limits[adapter.id] = limit
+  # for once, when a GPU of theirs is first awake: of this program, with
+  # --nvidia-limit. Nil until the answer is there, a reading or two later.
+  private def limit_of(adapter : Adapter) : Int32?
+    known = @limits[adapter.id]?
+    return known if known.is_a?(Int32)
+    question = @question
+    if question.nil?
+      child = Process.spawn(@program, ["--nvidia-limit", slot(adapter)], input: Redirect::Null, output: Redirect::Pipe, error: Redirect::Null)
+      @question = Question.new(adapter.id, child, LibWtopLoader.GetTickCount64) if child.is_a?(ChildProcess)
+      @limits[adapter.id] = 0 unless child.is_a?(ChildProcess)
+      return nil
     end
-    tenths < 2000_u32 ? (tenths.to_f64 * limit.to_f64 / 1_000_000.0).round.to_i : 0
+    child = question.child
+    return nil unless child.ended? || LibWtopLoader.GetTickCount64 - question.since >= PATIENCE
+    child.kill
+    text = child.stdout.read_all
+    child.wait
+    @question = nil
+    limit = text.is_a?(String) ? (text.strip.to_i? || 0) : 0
+    @limits[question.id] = limit
+    # It may have been another's: one is asked about at a time.
+    question.id == adapter.id ? limit : nil
   end
 
   private def slot(adapter : Adapter) : String
     sprintf("00000000:%02X:%02X.0", adapter.bus, adapter.device)
-  end
-
-  # What this program answers to --nvidia-limit, or 0.
-  private def asked_limit(slot : String) : Int32
-    child = Process.spawn(@program, ["--nvidia-limit", slot], input: Redirect::Null, output: Redirect::Pipe, error: Redirect::Null)
-    return 0 unless child.is_a?(ChildProcess)
-    40.times do
-      break if child.ended?
-      sleep 25
-    end
-    # A driver that does not answer is not waited for.
-    child.kill unless child.ended?
-    text = child.stdout.read_all
-    child.wait
-    text.is_a?(String) ? (text.strip.to_i? || 0) : 0
   end
 end
 
