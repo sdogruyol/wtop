@@ -3,7 +3,9 @@
 A resource monitor for the Windows terminal, in the manner of btop, written in
 [iyi](https://iyi.dev) with [itui](https://github.com/canermastan/itui).
 
-- The processor and every core, memory, the GPU, the disks and the network.
+- The processor and every core, memory, the disks and the network.
+- Every GPU, of any maker: AMD, Intel and NVIDIA, on a card or in the
+  processor, one or several.
 - A process table with CPU, GPU, memory and I/O, and a small CPU graph on each
   line.
 - One line for each program, or the processes as a tree.
@@ -57,8 +59,14 @@ The sorting, the view, the interval and the theme are kept in `%APPDATA%\wintop\
 - A process's CPU is its share of the whole machine and its memory is its
   private working set, as in Task Manager.
 - I/O is everything a process reads and writes: disks, network and pipes.
-- GPU load is that of the busiest engine. Temperature and power are shown for
-  NVIDIA cards.
+- A GPU's load is that of its busiest engine. Load, memory, temperature, fan
+  and power come from Windows, which asks every maker's driver alike; what a
+  driver does not tell is left out.
+- A GPU's power is in watts for NVIDIA's and for Intel's in the processor, and
+  otherwise a percentage of the most it may draw.
+- An integrated GPU's memory counts what it borrows from the machine's.
+- A GPU that nothing uses is not asked for its sensors, so that a laptop can
+  turn it off.
 - The processor's temperature is that of its hottest core, and is shown while
   [Core Temp](https://www.alcpu.com/CoreTemp/) runs: Windows has no reading of
   its own that can be trusted, and the sensor takes a driver to read.
@@ -71,7 +79,7 @@ The sorting, the view, the interval and the theme are kept in `%APPDATA%\wintop\
 ## Layout
 
 - `wintop.iyi`: the options and the event loop
-- `wintop/winapi.iyi`, `devices.iyi`, `counters.iyi`, `coretemp.iyi`,
+- `wintop/winapi.iyi`, `devices.iyi`, `counters.iyi`, `adapters.iyi`, `coretemp.iyi`,
   `sockets.iyi`, `wide.iyi`: the Windows calls, and the only `@[Unsafe]` modules
 - `wintop/sampling.iyi`: percentages and rates from two readings
 - `wintop/monitor.iyi`: sorting, grouping, history, cursor, keys

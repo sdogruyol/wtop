@@ -1,6 +1,7 @@
 module tests/counters_test
 
-import wintop/counters::{Reading, package_watts}
+import wintop/adapters::{AMD, Adapter, INTEL, NVIDIA, Sensors, gpu?, integrated?, readings}
+import wintop/counters::{Reading, Use, adapter_loads, adapter_of, gpu_info, graphics_watts, package_watts, pid_of}
 
 test "a processor's power is its package's, with nothing counted twice" do
   meters = [
@@ -10,4 +11,65 @@ test "a processor's power is its package's, with nothing counted twice" do
   assert_eq 44, package_watts(meters)
   assert_eq 64, package_watts(meters + [Reading.new("rapl_package1_pkg", 20_000.0)])
   assert_eq 0, package_watts([Reading.new("_Total", 90_000.0)])
+end
+
+GIB = 1_u64 << 30
+
+test "a counter's name says whose it is and on which adapter" do
+  name = "pid_21288_luid_0x00000001_0x000110AB_phys_0_eng_3_engtype_3D"
+  assert_eq 21288_u64, pid_of(name)
+  assert_eq 0x1000110AB_u64, adapter_of(name)
+  assert_eq 0x110ab_u64, adapter_of("luid_0x00000000_0x000110ab_phys_0")
+  assert_eq 0_u64, adapter_of("_Total")
+end
+
+test "each adapter is as busy as its busiest engine, all processes together" do
+  loads = adapter_loads([
+    Reading.new("pid_1_luid_0x00000000_0x0000000A_phys_0_eng_0_engtype_3D", 30.0),
+    Reading.new("pid_2_luid_0x00000000_0x0000000A_phys_0_eng_0_engtype_3D", 25.0),
+    Reading.new("pid_2_luid_0x00000000_0x0000000A_phys_0_eng_5_engtype_VideoDecode", 40.0),
+    Reading.new("pid_2_luid_0x00000000_0x0000000B_phys_0_eng_0_engtype_3D", 70.0),
+    Reading.new("pid_3_luid_0x00000000_0x0000000B_phys_0_eng_0_engtype_3D", 60.0),
+  ])
+  assert_eq 55.0, loads[10_u64]
+  assert_eq 100.0, loads[11_u64]
+end
+
+test "a GPU of any maker is one, and a stand-in or a screen on a cable is not" do
+  assert gpu?(0x31B_u32)
+  assert gpu?(0x23_u32)
+  # Windows' software renderer, as it describes itself.
+  assert !gpu?(0x105_u32)
+  assert !gpu?(0x43_u32)
+  assert !gpu?(0x801_u32)
+  assert !gpu?(0x2_u32)
+  assert integrated?(0x23_u32, GIB * 4_u64)
+  assert integrated?(0x3_u32, GIB // 8_u64)
+  assert !integrated?(0x31B_u32, GIB * 8_u64)
+end
+
+test "drivers' tenths are rounded, and nonsense is no reading" do
+  sensors = readings(428_u32, 1350_u32, 455_u32)
+  assert_eq [43, 1350, 46], [sensors.temperature, sensors.fan, sensors.effort]
+  sensors = readings(0xFFFFFFFF_u32, 0xFFFFFFFF_u32, 0xFFFFFFFF_u32)
+  assert_eq [0, 0, 0], [sensors.temperature, sensors.fan, sensors.effort]
+end
+
+test "an integrated GPU counts the memory it borrows, one with its own does not" do
+  use = Use.new(12.0, GIB.to_f64, (GIB * 2_u64).to_f64)
+  own = gpu_info(Adapter.new(1_u64, "Radeon RX", AMD, false, GIB * 16_u64, GIB * 32_u64), use, Sensors.new(60, 900, 40), 5)
+  assert_eq [GIB, GIB * 16_u64], [own.memory_used, own.memory_total]
+  assert_eq [60, 0, 40, 900], [own.temperature, own.watts, own.effort, own.fan]
+  lent = gpu_info(Adapter.new(2_u64, "Radeon", AMD, true, GIB // 2_u64, GIB * 16_u64), use, Sensors.new, 5)
+  assert_eq [GIB * 3_u64, GIB * 16_u64 + GIB // 2_u64], [lent.memory_used, lent.memory_total]
+  assert_eq 0, lent.watts
+end
+
+test "the processor's meter for its graphics is Intel's integrated GPU's" do
+  meters = [Reading.new("RAPL_Package0_PKG", 44_284.4), Reading.new("RAPL_Package0_PP1", 3_400.0)]
+  plane = graphics_watts(meters)
+  assert_eq 3, plane
+  assert_eq 3, gpu_info(Adapter.new(1_u64, "UHD", INTEL, true, 0_u64, GIB), Use.new, Sensors.new, plane).watts
+  assert_eq 0, gpu_info(Adapter.new(1_u64, "Arc", INTEL, false, GIB * 8_u64, GIB), Use.new, Sensors.new, plane).watts
+  assert_eq 12, gpu_info(Adapter.new(1_u64, "RTX", NVIDIA, false, GIB * 8_u64, GIB), Use.new, Sensors.new(watts: 12), plane).watts
 end

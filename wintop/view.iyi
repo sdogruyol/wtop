@@ -191,12 +191,12 @@ end
 # the rows left over go to the two graphs.
 def side_panels(state : State, width : Int32, height : Int32) : Array(String)
   snapshot = state.snapshot
-  gpu = snapshot.gpu
+  gpus = snapshot.gpus
   memory = 5
   rest = height - memory
   network = rest >= 4 ? 4 : 0
   rest -= network
-  graphics = gpu.is_a?(GpuInfo) && rest >= 5 ? 5 : 0
+  graphics = gpus_height(gpus, rest)
   rest -= graphics
   drives = rest >= 3 && !snapshot.disks.empty? ? snapshot.disks.size + 2 : 0
   drives = rest if drives > rest
@@ -206,7 +206,7 @@ def side_panels(state : State, width : Int32, height : Int32) : Array(String)
   network += rest - extra if network > 0
 
   lines = memory_panel(state, width, memory)
-  gpu_panel(gpu, width, graphics).each { |line| lines << line } if gpu.is_a?(GpuInfo) && graphics > 0
+  gpu_panel(gpus, width, graphics).each { |line| lines << line } if graphics > 0
   disk_panel(snapshot.disks, width, drives).each { |line| lines << line } if drives > 0
   network_panel(state, width, network).each { |line| lines << line } if network > 0
   lines
@@ -231,16 +231,66 @@ def memory_panel(state : State, width : Int32, height : Int32) : Array(String)
   panel("memory", size_text(memory.total), lines, width, height, Palette.memory)
 end
 
-def gpu_panel(gpu : GpuInfo, width : Int32, height : Int32) : Array(String)
+# One GPU has a line for each thing about it, several have two lines each:
+# as many of them as fit in *room*, or none.
+def gpus_height(gpus : Array(GpuInfo), room : Int32) : Int32
+  return 0 if gpus.empty?
+  if gpus.size == 1
+    height = sensors_text(gpus[0]).empty? ? 4 : 5
+    return room >= height ? height : 0
+  end
+  shown = (room - 2) // 2
+  shown = gpus.size if shown > gpus.size
+  shown > 0 ? shown * 2 + 2 : 0
+end
+
+def gpu_panel(gpus : Array(GpuInfo), width : Int32, height : Int32) : Array(String)
   inner = width - 2
-  heat = gpu.temperature > 0 ? "#{gpu.temperature} °C" : ""
-  power = gpu.watts > 0 ? "#{gpu.watts} W" : ""
-  lines = [
-    gauge("load", gpu.load, "", inner),
-    gauge("memory", part(gpu.memory_used, gpu.memory_total), size_text(gpu.memory_used), inner),
-    spread(paint(heat, Palette.dim), paint(power, Palette.dim), inner),
-  ]
-  panel("gpu", gpu.name, lines, width, height, Palette.gpu)
+  if gpus.size == 1
+    gpu = gpus[0]
+    lines = [
+      gauge("load", gpu.load, "", inner),
+      gauge("memory", part(gpu.memory_used, gpu.memory_total), size_text(gpu.memory_used), inner),
+      paint(sensors_text(gpu), Palette.dim),
+    ]
+    return panel("gpu", plain(gpu.name), lines, width, height, Palette.gpu)
+  end
+
+  shown = (height - 2) // 2
+  lines = [] of String
+  gpus[0, shown].each do |gpu|
+    sensors = sensors_text(gpu, false)
+    room = inner - width_of(sensors) - 1
+    lines << fit(short_name(plain(gpu.name)), room) + " " + paint(sensors, Palette.dim)
+    lines << meter(gpu.load, inner - 5 - 10) + paint(right("#{gpu.load.round.to_i}%", 5), Palette.load(gpu.load)) + right(size_text(gpu.memory_used), 10)
+  end
+  panel("gpus", shown < gpus.size ? "#{shown} of #{gpus.size}" : "", lines, width, height, Palette.gpu)
+end
+
+# A GPU's name without its maker's, which leaves room for the model.
+pub def short_name(name : String) : String
+  short = name
+  ["NVIDIA GeForce ", "NVIDIA ", "AMD ", "Intel(R) ", "Intel "].each do |maker|
+    if short.starts_with?(maker)
+      short = short[maker.size, short.size - maker.size]
+      break
+    end
+  end
+  short.split("(TM)").join.split("(R)").join
+end
+
+# "42 °C  1200 rpm  18 W", of what the driver tells. Power is a percentage
+# of the most the GPU may draw where it is not known in watts.
+def sensors_text(gpu : GpuInfo, fan : Bool = true) : String
+  parts = [] of String
+  parts << "#{gpu.temperature} °C" if gpu.temperature > 0
+  parts << "#{gpu.fan} rpm" if fan && gpu.fan > 0
+  if gpu.watts > 0
+    parts << "#{gpu.watts} W"
+  elsif gpu.effort > 0
+    parts << "#{gpu.effort}% power"
+  end
+  parts.join("  ")
 end
 
 # A drive a line: how full it is and what moves. Its name turns yellow when
@@ -318,7 +368,7 @@ end
 
 def process_panel(state : State, width : Int32, height : Int32, left : Int32, top : Int32) : Array(String)
   inner = width - 2
-  columns = table_columns(inner, state.snapshot.gpu.is_a?(GpuInfo))
+  columns = table_columns(inner, !state.snapshot.gpus.empty?)
 
   headings = [] of Heading
   titles = [] of String

@@ -1,12 +1,14 @@
-# What only the performance counters and the graphics driver know: how busy
-# the GPU is, and for whom, how fast the processor runs, and on how much power.
+# What only the performance counters know: how busy each GPU is, and for
+# whom, how fast the processor runs, and on how much power.
 
-@[Unsafe("reads performance counters through pdh and NVIDIA's nvml.dll")]
+@[Unsafe("reads performance counters through pdh")]
 module wintop/counters
 
 import std/int
 import std/float
-import wintop/wide::{narrow, narrow_until_zero, wide}
+import std/text
+import wintop/adapters::{Adapter, AdapterList, INTEL, Sensors}
+import wintop/wide::{narrow_until_zero, wide}
 
 @[Link("pdh")]
 lib ::LibWintopPdh
@@ -16,19 +18,9 @@ lib ::LibWintopPdh
   fun PdhGetFormattedCounterArrayW(counter : Void*, format : UInt32, size : UInt32*, count : UInt32*, items : Void*) : UInt32
 end
 
-lib ::LibWintopLoader
-  fun LoadLibraryExW(name : UInt16*, file : Void*, flags : UInt32) : Void*
-  fun GetProcAddress(library : Void*, name : UInt8*) : Void*
-end
-
-@[Link("advapi32")]
-lib ::LibWintopVideo
-  fun RegGetValueW(key : Void*, subkey : UInt16*, value : UInt16*, flags : UInt32,
-                   type : UInt32*, data : Void*, size : UInt32*) : Int32
-end
-
-# The busiest graphics adapter. *load* is its busiest engine, as Task Manager
-# counts it; *temperature* and *watts* are zero where the driver is silent.
+# A graphics adapter at work. *load* is its busiest engine, as Task Manager
+# counts it. *effort* is its power as a percentage of the most it may draw,
+# for drivers that do not say watts; every sensor is 0 where it is silent.
 pub struct GpuInfo
   getter name : String
   getter load : Float64
@@ -36,17 +28,95 @@ pub struct GpuInfo
   getter memory_total : UInt64
   getter temperature : Int32
   getter watts : Int32
+  getter effort : Int32
+  getter fan : Int32
 
   def initialize(@name : String, @load : Float64, @memory_used : UInt64, @memory_total : UInt64,
-                 @temperature : Int32, @watts : Int32)
+                 @temperature : Int32 = 0, @watts : Int32 = 0, @effort : Int32 = 0, @fan : Int32 = 0)
   end
 end
 
-# A Proc is a function and its closure: with a null closure, calling one is
-# a plain C call.
-def c_function(type : T.class, address : Pointer(Void)) : T forall T
-  pair = {address, Pointer(Void).new(0_u64)}
-  pointerof(pair).as(Pointer(T)).value
+# What one adapter is doing.
+pub struct Use
+  getter load : Float64
+  getter dedicated : Float64
+  getter shared : Float64
+
+  def initialize(@load : Float64 = 0.0, @dedicated : Float64 = 0.0, @shared : Float64 = 0.0)
+  end
+
+  def idle? : Bool
+    @load == 0.0 && @dedicated == 0.0
+  end
+end
+
+# The adapter an instance is about: "..._luid_0x00000000_0x000110AB_phys_0"
+# is 0x110AB. 0 if it names none.
+pub def adapter_of(name : String) : UInt64
+  at = name.byte_index("luid_0x")
+  return 0_u64 unless at.is_a?(Int32)
+  parts = name[at, name.bytesize - at].split('_')
+  return 0_u64 if parts.size < 3
+  (hex(parts[1]) << 32) | hex(parts[2])
+end
+
+# "0x000110AB" as a number.
+def hex(text : String) : UInt64
+  value = 0_u64
+  i = 2
+  while i < text.bytesize
+    byte = text.byte_at(i)
+    digit = byte >= 97_u8 ? byte - 87_u8 : (byte >= 65_u8 ? byte - 55_u8 : byte - 48_u8)
+    value = (value << 4) | digit.to_u64
+    i += 1
+  end
+  value
+end
+
+# "pid_1234_luid_..." is 1234.
+pub def pid_of(name : String) : UInt64
+  pid = 0_u64
+  i = 4
+  while i < name.bytesize
+    byte = name.byte_at(i)
+    break if byte < 48_u8 || byte > 57_u8
+    pid = pid * 10_u64 + (byte - 48_u8).to_u64
+    i += 1
+  end
+  pid
+end
+
+# How busy each adapter is: its busiest engine, all processes together.
+pub def adapter_loads(engines : Array(Reading)) : Hash(UInt64, Float64)
+  sums = Hash(String, Float64).new
+  engines.each do |reading|
+    at = reading.name.byte_index("luid_")
+    next unless at.is_a?(Int32)
+    engine = reading.name[at, reading.name.bytesize - at]
+    sums[engine] = (sums[engine]? || 0.0) + reading.value
+  end
+  loads = Hash(UInt64, Float64).new
+  sums.each do |engine, load|
+    id = adapter_of(engine)
+    load = 100.0 if load > 100.0
+    loads[id] = load if load > (loads[id]? || 0.0)
+  end
+  loads
+end
+
+# An adapter as it is shown. One that lives off the machine's memory shows
+# both kinds together, one with its own only that. *plane* is what the
+# processor says its graphics draw, which are Intel's when it has any.
+pub def gpu_info(adapter : Adapter, use : Use, sensors : Sensors, plane : Int32) : GpuInfo
+  used = use.dedicated
+  total = adapter.dedicated
+  if adapter.integrated
+    used += use.shared
+    total += adapter.shared
+  end
+  watts = sensors.watts
+  watts = plane if watts == 0 && adapter.integrated && adapter.vendor == INTEL
+  GpuInfo.new(adapter.name, use.load, used.to_u64, total, sensors.temperature, watts, sensors.effort, sensors.fan)
 end
 
 # One counter instance: its name and its value.
@@ -66,65 +136,61 @@ pub def package_watts(meters : Array(Reading)) : Int32
   (total / 1000.0).round.to_i
 end
 
-FORMAT_DOUBLE   =             0x8200_u32 # PDH_FMT_DOUBLE, not capped at 100
-MORE_DATA       =         0x800007D2_u32
-ITEM_SIZE       =                     24
-SEARCH_SYSTEM32 =              0x800_u32
-MACHINE         = 0xFFFFFFFF80000002_u64
-ANY_TYPE        =             0xFFFF_u32
-DISPLAY_CLASS   = "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\000"
+# The watts of the graphics in the processor, which the meters call PP1.
+pub def graphics_watts(meters : Array(Reading)) : Int32
+  total = 0.0
+  meters.each { |meter| total += meter.value if meter.name.downcase.ends_with?("_pp1") }
+  (total / 1000.0).round.to_i
+end
 
-# The counters asked for, and NVIDIA's driver where there is one.
+FORMAT_DOUBLE =     0x8200_u32 # PDH_FMT_DOUBLE, not capped at 100
+MORE_DATA     = 0x800007D2_u32
+ITEM_SIZE     =             24
+
+# The counters asked for, and the adapters they are about.
 pub class CounterSet
   @query : Pointer(Void)
   @engines : Pointer(Void)
-  @memory : Pointer(Void)
+  @dedicated : Pointer(Void)
+  @shared : Pointer(Void)
   @clock : Pointer(Void)
   @energy : Pointer(Void)
   @items : Pointer(UInt8)
   @capacity : UInt32
-  @name : String
-  @total : UInt64
-  # nvml's device and its two questions; null without an NVIDIA driver.
-  @device : Pointer(Void)
-  @ask_temperature : Pointer(Void)
-  @ask_power : Pointer(Void)
-  # Each process's share of the GPU, 0 to 100, as of the last reading.
+  @adapters : AdapterList
+  # Each process's share of the GPU it uses most, 0 to 100, as of the last
+  # reading.
   getter loads : Hash(UInt64, Float64)
   # The processor's speed as a percentage of its rated one, 0 if unknown.
   getter speed : Float64
   # What the processor draws, 0 if unknown.
   getter watts : Int32
-  getter gpu : GpuInfo?
+  getter gpus : Array(GpuInfo)
 
   def initialize
     none = Pointer(Void).new(0_u64)
     @query = none
     @engines = none
-    @memory = none
+    @dedicated = none
+    @shared = none
     @clock = none
     @energy = none
-    @device = none
-    @ask_temperature = none
-    @ask_power = none
     @capacity = 1_u32 << 16
     @items = Pointer(UInt8).malloc(@capacity.to_u64)
-    @name = ""
-    @total = 0_u64
+    @adapters = AdapterList.new
     @loads = Hash(UInt64, Float64).new
     @speed = 0.0
     @watts = 0
-    @gpu = nil
+    @gpus = [] of GpuInfo
     query = none
     if LibWintopPdh.PdhOpenQueryW(Pointer(UInt16).new(0_u64), 0_u64, pointerof(query)) == 0_u32
       @query = query
       @engines = counter("\\GPU Engine(*)\\Utilization Percentage")
-      @memory = counter("\\GPU Adapter Memory(*)\\Dedicated Usage")
+      @dedicated = counter("\\GPU Adapter Memory(*)\\Dedicated Usage")
+      @shared = counter("\\GPU Adapter Memory(*)\\Shared Usage")
       @clock = counter("\\Processor Information(_Total)\\% Processor Performance")
       @energy = counter("\\Energy Meter(*)\\Power")
     end
-    find_adapter
-    find_nvml
   end
 
   # Takes a reading. A counter that is a rate needs two before it answers.
@@ -133,33 +199,38 @@ pub class CounterSet
     return if LibWintopPdh.PdhCollectQueryData(@query) != 0_u32
     speeds = values(@clock)
     @speed = speeds.empty? ? 0.0 : speeds[0].value
-    @watts = package_watts(values(@energy))
+    meters = values(@energy)
+    @watts = package_watts(meters)
 
+    engines = values(@engines)
     loads = Hash(UInt64, Float64).new
-    engines = Hash(String, Float64).new
-    values(@engines).each do |reading|
-      next if reading.value <= 0.0
+    engines.each do |reading|
       pid = pid_of(reading.name)
-      # What follows the pid names the adapter and the engine.
-      at = reading.name.byte_index("_luid_")
-      next unless at.is_a?(Int32)
-      engine = reading.name[at, reading.name.bytesize - at]
-      engines[engine] = (engines[engine]? || 0.0) + reading.value
       loads[pid] = reading.value if reading.value > (loads[pid]? || 0.0)
     end
     @loads = loads
 
-    busiest = 0.0
-    engines.each { |_, load| busiest = load if load > busiest }
-    used = 0.0
-    values(@memory).each { |reading| used = reading.value if reading.value > used }
-    if @name.empty?
-      @gpu = nil
-    else
-      @gpu = GpuInfo.new(@name, busiest > 100.0 ? 100.0 : busiest, used.to_u64, @total,
-        ask(@ask_temperature, true), ask(@ask_power, false) // 1000)
+    busy = adapter_loads(engines)
+    dedicated = by_adapter(@dedicated)
+    shared = by_adapter(@shared)
+    plane = graphics_watts(meters)
+    @gpus = @adapters.read.map do |adapter|
+      use = Use.new(busy[adapter.id]? || 0.0, dedicated[adapter.id]? || 0.0, shared[adapter.id]? || 0.0)
+      # A laptop turns off the GPU nothing uses, and asking it how warm it is
+      # would keep it on.
+      sensors = use.idle? && !adapter.integrated ? Sensors.new : @adapters.sensors(adapter)
+      gpu_info(adapter, use, sensors, plane)
     end
     nil
+  end
+
+  private def by_adapter(counter : Pointer(Void)) : Hash(UInt64, Float64)
+    sums = Hash(UInt64, Float64).new
+    values(counter).each do |reading|
+      id = adapter_of(reading.name)
+      sums[id] = (sums[id]? || 0.0) + reading.value
+    end
+    sums
   end
 
   private def counter(path : String) : Pointer(Void)
@@ -192,71 +263,5 @@ pub class CounterSet
       list << Reading.new(narrow_until_zero(name, 256), value)
     end
     list
-  end
-
-  # "pid_1234_luid_..." is 1234.
-  private def pid_of(name : String) : UInt64
-    pid = 0_u64
-    i = 4
-    while i < name.bytesize
-      byte = name.byte_at(i)
-      break if byte < 48_u8 || byte > 57_u8
-      pid = pid * 10_u64 + (byte - 48_u8).to_u64
-      i += 1
-    end
-    pid
-  end
-
-  # The adapter with the most memory of its own, from the display class.
-  private def find_adapter : Nil
-    10.times do |i|
-      key = wide(DISPLAY_CLASS + i.to_s)
-      data = Pointer(UInt16).malloc(256_u64)
-      size = 512_u32
-      type = 0_u32
-      next if registry(key, "DriverDesc", data.as(Void*), pointerof(size)) != 0
-      name = narrow(data, (size // 2_u32).to_i32 - 1)
-      memory = 0_u64
-      size = 8_u32
-      memory = 0_u64 if registry(key, "HardwareInformation.qwMemorySize", pointerof(memory).as(Void*), pointerof(size)) != 0
-      if @name.empty? || memory > @total
-        @name = name
-        @total = memory
-      end
-    end
-    nil
-  end
-
-  private def registry(key : Pointer(UInt16), value : String, data : Pointer(Void), size : Pointer(UInt32)) : Int32
-    LibWintopVideo.RegGetValueW(Pointer(Void).new(MACHINE), key, wide(value), ANY_TYPE, Pointer(UInt32).new(0_u64), data, size)
-  end
-
-  # NVIDIA's driver puts nvml.dll in System32, and it is taken from nowhere
-  # else.
-  private def find_nvml : Nil
-    library = LibWintopLoader.LoadLibraryExW(wide("nvml.dll"), Pointer(Void).new(0_u64), SEARCH_SYSTEM32)
-    return if library.address == 0_u64
-    start = LibWintopLoader.GetProcAddress(library, "nvmlInit_v2".to_unsafe)
-    first = LibWintopLoader.GetProcAddress(library, "nvmlDeviceGetHandleByIndex_v2".to_unsafe)
-    return if start.address == 0_u64 || first.address == 0_u64
-    return if c_function(Proc(Int32), start).call != 0
-    device = Pointer(Void).new(0_u64)
-    return if c_function(Proc(UInt32, Pointer(Pointer(Void)), Int32), first).call(0_u32, pointerof(device)) != 0
-    @device = device
-    @ask_temperature = LibWintopLoader.GetProcAddress(library, "nvmlDeviceGetTemperature".to_unsafe)
-    @ask_power = LibWintopLoader.GetProcAddress(library, "nvmlDeviceGetPowerUsage".to_unsafe)
-    nil
-  end
-
-  private def ask(question : Pointer(Void), sensor : Bool) : Int32
-    return 0 if @device.address == 0_u64 || question.address == 0_u64
-    answer = 0_u32
-    status = if sensor
-               # Sensor 0 is the die.
-               c_function(Proc(Pointer(Void), UInt32, Pointer(UInt32), Int32), question).call(@device, 0_u32, pointerof(answer))
-             else
-               c_function(Proc(Pointer(Void), Pointer(UInt32), Int32), question).call(@device, pointerof(answer))
-             end
-    status == 0 ? answer.to_i32 : 0
   end
 end

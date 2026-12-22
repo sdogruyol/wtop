@@ -15,7 +15,7 @@ def row(pid : Int32, name : String, cpu : Float64, memory : Int32, parent : Int3
   ProcessRow.new(pid.to_u64, name, pid, cpu, memory.to_u64, started.to_u64, parent: parent.to_u64)
 end
 
-def snapshot(rows : Array(ProcessRow), cores : Int32 = 4, at : Int32 = 0, gpu : GpuInfo? = nil, disks : Int32 = 1,
+def snapshot(rows : Array(ProcessRow), cores : Int32 = 4, at : Int32 = 0, gpu : Float64 = 0.0, disks : Int32 = 1,
              cpu : Float64 = 50.0, used : Int32 = 12) : Snapshot
   loads = [] of Float64
   cores.times { loads << 50.0 }
@@ -24,12 +24,12 @@ def snapshot(rows : Array(ProcessRow), cores : Int32 = 4, at : Int32 = 0, gpu : 
   Snapshot.new(
     time: at.to_u64 * SECOND, uptime: 90061_u64, cpu: cpu, mhz: 3500, cores: loads,
     memory: MemoryInfo.new(GIB * 16_u64, GIB * (16 - used).to_u64, GIB, GIB * 8_u64, GIB * 32_u64), processes: rows,
-    disks: drives, network: NetworkRow.new("Ethernet", 2048.0, 0.0), gpu: gpu
+    disks: drives, network: NetworkRow.new("Ethernet", 2048.0, 0.0), gpus: gpu > 0.0 ? [a_gpu(10.0), a_gpu(gpu)] : [] of GpuInfo
   )
 end
 
-def a_gpu : GpuInfo
-  GpuInfo.new("A graphics card with a long name indeed", 40.0, GIB, GIB * 8_u64, 60, 120)
+def a_gpu(load : Float64) : GpuInfo
+  GpuInfo.new("A graphics card", load, GIB, GIB * 8_u64)
 end
 
 def sample_rows : Array(ProcessRow)
@@ -227,6 +227,12 @@ test "b goes to the busiest sample, of what the table is sorted by" do
   assert_eq "full.exe", s.lines[0].row.name
   type(s, " ")
   assert_eq "now.exe", s.lines[0].row.name
+  # Of several GPUs the busiest one counts.
+  s.update(snapshot([row(5, "game.exe", 1.0, 1)], at: 4, gpu: 80.0))
+  s.update(snapshot([row(6, "after.exe", 1.0, 1)], at: 5, gpu: 20.0))
+  type(s, "ub")
+  assert_eq "game.exe", s.lines[0].row.name
+  assert s.notice.includes?("GPU was busiest here, at 80%")
 end
 
 test "the past is bounded, and a held sample moves up when it falls out" do

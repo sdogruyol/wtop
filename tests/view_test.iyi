@@ -5,13 +5,17 @@ import wintop/counters::{GpuInfo}
 import wintop/monitor::{State}
 import wintop/sampling::{DiskRow, NetworkRow, ProcessRow, Snapshot}
 import wintop/sockets::{Socket}
-import wintop/view::{frame}
+import wintop/view::{frame, short_name}
 import wintop/width::{width_of}
 import wintop/winapi::{MemoryInfo}
 
 GIB = 1_u64 << 30
 
-def machine(cores : Int32, disks : Int32, gpu : Bool) : Snapshot
+def card(name : String = "A graphics card with a long name") : GpuInfo
+  GpuInfo.new(name, 100.0, GIB * 1000_u64, GIB * 1000_u64, 100, 600, 100, 12_000)
+end
+
+def machine(cores : Int32, disks : Int32, gpus : Int32) : Snapshot
   rows = [] of ProcessRow
   # Each the child of the one before, which makes the deepest tree there is.
   80.times do |i|
@@ -24,12 +28,13 @@ def machine(cores : Int32, disks : Int32, gpu : Bool) : Snapshot
   cores.times { loads << 100.0 }
   drives = [] of DiskRow
   disks.times { drives << DiskRow.new("C", GIB, 0_u64, 9.9e14, 9.9e14, 100.0) }
+  cards = [] of GpuInfo
+  gpus.times { cards << card }
   Snapshot.new(
     time: 0_u64, uptime: 9_999_999_u64, cpu: 100.0, mhz: 5800, cores: loads,
     memory: MemoryInfo.new(GIB * 1024_u64, 0_u64, GIB * 1000_u64, GIB * 1000_u64, GIB * 1000_u64), processes: rows,
     disks: drives, network: NetworkRow.new("An adapter with quite a long name", 9.9e14, 9.9e14),
-    gpu: gpu ? GpuInfo.new("A graphics card with a long name", 100.0, GIB * 1000_u64, GIB * 1000_u64, 100, 600) : nil,
-    temperature: gpu ? 100 : 0, watts: gpu ? 253 : 0
+    gpus: cards, temperature: gpus > 0 ? 100 : 0, watts: gpus > 0 ? 253 : 0
   )
 end
 
@@ -43,8 +48,8 @@ end
 SIZES = [{50, 14}, {83, 20}, {84, 14}, {84, 24}, {100, 30}, {137, 41}, {240, 70}, {40, 10}, {10, 3}]
 
 # Every size with every way of looking, each line as wide as the terminal.
-def holds(cores : Int32, disks : Int32, gpu : Bool) : Nil
-  taken = machine(cores, disks, gpu)
+def holds(cores : Int32, disks : Int32, gpus : Int32) : Nil
+  taken = machine(cores, disks, gpus)
   ["", "g", "e", "\r", "g\r", "x", "gx", "fname", "f微信", "f:", "f微信\r\r", "f", "?", " ", "ne\e[F"].each do |keys|
     state = State.new(taken, "A processor with quite a long name indeed @ 3.00GHz")
     state.update(taken)
@@ -61,19 +66,19 @@ def holds(cores : Int32, disks : Int32, gpu : Bool) : Nil
 end
 
 test "every frame is the terminal's size: one core, no disk, no GPU" do
-  holds(1, 0, false)
+  holds(1, 0, 0)
 end
 
 test "every frame is the terminal's size: 16 cores, a disk, a GPU" do
-  holds(16, 1, true)
+  holds(16, 1, 1)
 end
 
-test "every frame is the terminal's size: 128 cores, 12 disks, a GPU" do
-  holds(128, 12, true)
+test "every frame is the terminal's size: 128 cores, 12 disks, 3 GPUs" do
+  holds(128, 12, 3)
 end
 
 def text(columns : Int32, rows : Int32) : String
-  frame(State.new(machine(4, 1, true), "CPU"), columns, rows).map { |line| Ansi.strip(line) }.join("\n")
+  frame(State.new(machine(4, 1, 1), "CPU"), columns, rows).map { |line| Ansi.strip(line) }.join("\n")
 end
 
 test "the processor's temperature and power show where they are known" do
@@ -81,13 +86,13 @@ test "the processor's temperature and power show where they are known" do
   # Where there is less room the memory stays, then the temperature.
   assert text(80, 24).includes?("5.80 GHz  100 °C ")
   assert text(50, 14).includes?("memory 100.0%")
-  cold = frame(State.new(machine(4, 1, false), "CPU"), 120, 30).map { |line| Ansi.strip(line) }.join("\n")
+  cold = frame(State.new(machine(4, 1, 0), "CPU"), 120, 30).map { |line| Ansi.strip(line) }.join("\n")
   assert !cold.includes?("°C")
   assert !cold.includes?(" W ")
 end
 
 test "a theme changes the colours and nothing else" do
-  state = State.new(machine(4, 1, true), "CPU")
+  state = State.new(machine(4, 1, 1), "CPU")
   first = frame(state, 120, 29)
   seen = [first.join]
   KeyEvent.parse_all("TTTTT").each do |key|
@@ -109,4 +114,38 @@ end
 
 test "the GPU, disk and network panels show where there is room" do
   ["─ gpu ", "─ disks ", "─ network "].each { |title| assert text(120, 30).includes?(title), title }
+end
+
+def with_gpus(gpus : Array(GpuInfo), rows : Int32) : String
+  rest = machine(4, 1, 0)
+  taken = Snapshot.new(
+    time: 0_u64, uptime: 0_u64, cpu: 1.0, mhz: 0, cores: rest.cores, memory: rest.memory, processes: rest.processes,
+    disks: rest.disks, network: rest.network, gpus: gpus
+  )
+  frame(State.new(taken, "CPU"), 120, rows).map { |line| Ansi.strip(line) }.join("\n")
+end
+
+test "a GPU's short name is its model" do
+  names = ["NVIDIA GeForce RTX 5060", "AMD Radeon(TM) Graphics", "Intel(R) Arc(TM) A770 Graphics", "Microsoft Something"]
+  assert_eq ["RTX 5060", "Radeon Graphics", "Arc A770 Graphics", "Microsoft Something"], names.map { |name| short_name(name) }
+end
+
+test "every GPU has its lines, whatever its driver tells" do
+  gpus = [
+    GpuInfo.new("AMD Radeon RX 9070", 61.0, GIB * 6_u64, GIB * 16_u64, 58, 0, 45, 1350),
+    GpuInfo.new("Intel(R) UHD Graphics", 7.0, GIB, GIB * 16_u64, 0, 3),
+    GpuInfo.new("An old one", 0.0, 0_u64, GIB),
+  ]
+  all = with_gpus(gpus, 40)
+  assert all.includes?("─ gpus ")
+  assert all.includes?("│Radeon RX 9070    58 °C  45% power│"), all
+  assert all.includes?(" 61%   6.0 GiB│")
+  assert all.includes?(" 3 W│")
+  assert all.includes?("An old one")
+  assert with_gpus(gpus, 25).includes?(" of 3 ─")
+  assert with_gpus([gpus[0]], 40).includes?("58 °C  1350 rpm  45% power")
+  one = with_gpus([gpus[2]], 40)
+  assert one.includes?("─ gpu ─")
+  assert one.includes?("─ An old one ─╮")
+  assert !one.includes?("°C")
 end

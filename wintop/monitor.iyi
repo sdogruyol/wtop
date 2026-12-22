@@ -4,7 +4,6 @@ module wintop/monitor
 import std/int
 import std/text
 import std/traits
-import wintop/counters::{GpuInfo}
 import wintop/sampling::{Snapshot, ProcessRow}
 import wintop/sockets::{Socket}
 import wintop/themes::{THEMES}
@@ -209,11 +208,10 @@ pub class State
     @past << snapshot
     @past.shift if @past.size > PAST
     memory = snapshot.memory
-    gpu = snapshot.gpu
     @points << Point.new(
       cpu: snapshot.cpu,
       memory: memory.total == 0_u64 ? 0.0 : memory.used.to_f64 * 100.0 / memory.total.to_f64,
-      gpu: gpu.is_a?(GpuInfo) ? gpu.load : 0.0,
+      gpu: gpu_load(snapshot),
       down: snapshot.network.down,
       up: snapshot.network.up
     )
@@ -504,13 +502,19 @@ pub class State
     arrange
   end
 
+  # That of the busiest one.
+  private def gpu_load(sample : Snapshot) : Float64
+    most = 0.0
+    sample.gpus.each { |gpu| most = gpu.load if gpu.load > most }
+    most
+  end
+
   private def load_of(sample : Snapshot) : Float64
     if @sort == SortKey::Memory
       memory = sample.memory
       return memory.total == 0_u64 ? 0.0 : memory.used.to_f64 * 100.0 / memory.total.to_f64
     elsif @sort == SortKey::Gpu
-      gpu = sample.gpu
-      return gpu.is_a?(GpuInfo) ? gpu.load : 0.0
+      return gpu_load(sample)
     end
     sample.cpu
   end
