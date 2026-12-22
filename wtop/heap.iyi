@@ -1,5 +1,10 @@
 # Keeps the heap at what wtop needs. By itself the collector waits for 4 MB
 # of garbage, ten times what wtop holds, and has a thread for every core.
+#
+# It also takes a word for an address if the upper half is a small number, and
+# looks it up in a table of 16 MB, whose pages stay in memory once they were
+# looked at. So a record with a text in it has the numbers that vary most in
+# the lower half of a word: right after a field of eight bytes.
 
 module wtop/heap
 

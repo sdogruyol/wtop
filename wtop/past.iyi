@@ -373,8 +373,9 @@ NOBODY = [] of ProcessRow
 # when: of an end, that of the first sample without it. *parent* is what
 # started it, "" if that is not known.
 pub struct Event
-  getter ended : Bool
+  # First for the collector's sake, see wtop/heap.
   getter at : Int32
+  getter ended : Bool
   getter time : UInt64
   getter pid : UInt64
   getter name : String

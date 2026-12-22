@@ -26,10 +26,11 @@ pub struct GpuInfo
   getter load : Float64
   getter memory_used : UInt64
   getter memory_total : UInt64
-  getter temperature : Int32
+  # In this order for the collector's sake, see wtop/heap.
   getter watts : Int32
-  getter effort : Int32
+  getter temperature : Int32
   getter fan : Int32
+  getter effort : Int32
 
   def initialize(@name : String, @load : Float64, @memory_used : UInt64, @memory_total : UInt64,
                  @temperature : Int32 = 0, @watts : Int32 = 0, @effort : Int32 = 0, @fan : Int32 = 0)

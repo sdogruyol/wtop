@@ -16,8 +16,9 @@ end
 # end, "" when there is none.
 pub struct Socket
   getter pid : UInt64
-  getter tcp : Bool
+  # Before *tcp* for the collector's sake, see wtop/heap.
   getter port : Int32
+  getter tcp : Bool
   getter remote : String
 
   def initialize(@pid : UInt64, @tcp : Bool, @port : Int32, @remote : String)

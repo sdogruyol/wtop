@@ -70,8 +70,9 @@ pub struct RawProcess
   getter parent : UInt64
   getter name : String
   getter threads : Int32
-  getter handles : Int32
   getter priority : Int32
+  # Not next to the threads for the collector's sake, see wtop/heap.
+  getter handles : Int32
   getter started : UInt64
   getter cpu_time : UInt64
   getter memory : UInt64
