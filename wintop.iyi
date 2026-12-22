@@ -1,0 +1,140 @@
+# wintop: a resource monitor for the Windows terminal.
+module wintop
+
+import std/int
+import std/text
+import std/time::{Time}
+import wintop/drawing::{Screen}
+import wintop/sampling::{Sampler, Snapshot}
+import wintop/winapi::{NativeError}
+import wintop/monitor::{State}
+import wintop/view::{frame}
+import itui/src/tui::{KeyEvent, Terminal}
+
+VERSION = "0.1.0"
+
+USAGE = <<-TEXT
+  Usage: wintop [options]
+
+      --once [COLSxROWS]  print one frame and exit
+      --version           print the version
+      --help              print this text
+  TEXT
+
+# How often a resized window is noticed, in milliseconds.
+RESIZE_CHECK = 200
+
+def now_ms : Int64
+  (Time.monotonic_nanoseconds // 1_000_000_u64).to_i64
+end
+
+def fail(message : String) : NoReturn
+  STDERR.write("wintop: #{message}\n")
+  exit 1
+end
+
+def start(sampler : Sampler) : State
+  first = sampler.sample
+  case first
+  in Snapshot    then State.new(first, sampler.cpu_name)
+  in NativeError then fail(first.message)
+  end
+end
+
+def refresh(sampler : Sampler, state : State) : Nil
+  # One refused reading leaves the last one on the screen.
+  snapshot = sampler.sample
+  state.update(snapshot) if snapshot.is_a?(Snapshot)
+  nil
+end
+
+def once(columns : Int32, rows : Int32) : Nil
+  sampler = Sampler.new
+  state = start(sampler)
+  sleep 500
+  refresh(sampler, state)
+  frame(state, columns, rows).each { |line| puts line }
+end
+
+def watch(sampler : Sampler, state : State) : Nil
+  screen = Screen.new
+  size = Terminal.size
+  keys = Channel(KeyEvent).new(1)
+  # The reader waits to be told before it reads again: a console read that
+  # has begun cannot be taken back, and one left behind would hold the exit
+  # until another key.
+  more = Channel(Bool).new(1)
+
+  group do |g|
+    g.spawn(unit: :same) do
+      loop do
+        key = KeyEvent.read
+        break unless keys.send(key).is_a?(Nil)
+        break unless more.receive == true
+      end
+      0
+    end
+
+    due = now_ms + 300
+    running = true
+    while running
+      rows, columns = size
+      screen.draw(frame(state, columns, rows))
+      wait = due - now_ms
+      wait = 0_i64 if wait < 0_i64
+      wait = RESIZE_CHECK.to_i64 if wait > RESIZE_CHECK.to_i64
+      select
+      when key = keys.receive
+        if key.is_a?(KeyEvent) && !key.none? && state.press(key)
+          more.send(true)
+        else
+          running = false
+        end
+      when timeout(wait.to_i32)
+      end
+      if now_ms >= due
+        refresh(sampler, state)
+        due = now_ms + state.interval
+      end
+      current = Terminal.size
+      if current != size
+        size = current
+        screen.reset
+      end
+    end
+    more.close
+  end
+end
+
+def run : Nil
+  fail("standard input and output must be a terminal; --once prints one frame") unless Terminal.tty?
+  sampler = Sampler.new
+  state = start(sampler)
+  Terminal.enter_alt_screen
+  defer Terminal.exit_alt_screen
+  Terminal.with_raw_mode(mouse: true) { watch(sampler, state) }
+end
+
+def print_once(size : String) : Nil
+  parts = size.split('x')
+  columns = parts[0].to_i?
+  rows = parts.size == 2 ? parts[1].to_i? : nil
+  if columns.is_a?(Int32) && rows.is_a?(Int32) && columns > 0 && rows > 0
+    once(columns, rows)
+  else
+    fail("--once takes a size like 100x30, not #{size}")
+  end
+end
+
+args = Program.args
+if args.empty?
+  run
+elsif args[0] == "--once"
+  print_once(args.size > 1 ? args[1] : "100x30")
+elsif args[0] == "--version"
+  puts "wintop #{VERSION}"
+elsif args[0] == "--help"
+  puts USAGE
+else
+  fail("unknown option #{args[0]}; see --help")
+end
