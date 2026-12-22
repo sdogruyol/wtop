@@ -225,7 +225,15 @@ def run : Nil
   state.restore(load_settings)
   Terminal.enter_alt_screen
   defer Terminal.exit_alt_screen
-  Terminal.with_raw_mode(mouse: true) { watch(sampler, state) }
+  Terminal.hide_cursor
+  defer Terminal.show_cursor
+  # Asked to do these two, `with_raw_mode` undoes them at once: its
+  # `defer ... if` ends with the `if`.
+  Terminal.with_raw_mode(hide_cursor_on_enter: false) do
+    Terminal.enable_mouse
+    defer Terminal.disable_mouse
+    watch(sampler, state)
+  end
   save_settings(state.settings)
 end
 
