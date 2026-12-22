@@ -5,7 +5,7 @@ import wintop/counters::{GpuInfo}
 import wintop/monitor::{Grouping, Heading, Place, State, SortKey}
 import wintop/sampling::{DiskRow, NetworkRow, Snapshot, ProcessRow}
 import wintop/view::{frame, rate_text, size_text, uptime_text}
-import wintop/winapi::{MemoryInfo}
+import wintop/winapi::{MemoryInfo, ProcessDetails}
 
 GIB    = 1_u64 << 30
 SECOND = 10_000_000_u64
@@ -219,6 +219,25 @@ test "a trail is the line's own load, sample by sample" do
   type(s, "g")
   assert_eq [3.0, 12.0], s.trail(s.lines[0], 10)
   assert_eq [12.0], s.trail(s.lines[0], 1)
+end
+
+test "enter opens the details, which are asked for once a process" do
+  s = state
+  assert_nil s.undescribed
+  type(s, "\r")
+  asked = s.undescribed
+  assert asked.is_a?(ProcessRow) && asked.pid == 30_u64
+  s.describe(asked, ProcessDetails.new("C:\\gamma.exe", "gamma --all", "ada")) if asked.is_a?(ProcessRow)
+  assert_nil s.undescribed
+  text = frame(s, 120, 34).map { |line| Ansi.strip(line) }.join("\n")
+  assert text.includes?("C:\\gamma.exe")
+  assert text.includes?("gamma --all")
+  assert text.includes?("user ada")
+  type(s, "j")
+  assert !s.undescribed.nil?
+  assert_eq "", s.details.path
+  type(s, "\e")
+  assert !s.detailing
 end
 
 def ended(state : State) : Array(UInt64)

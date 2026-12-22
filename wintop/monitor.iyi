@@ -5,6 +5,7 @@ import std/int
 import std/text
 import wintop/counters::{GpuInfo}
 import wintop/sampling::{Snapshot, ProcessRow}
+import wintop/winapi::{ProcessDetails}
 import itui/src/tui::{KeyEvent, KeyKind}
 
 # What the process table can be sorted by, in the order the columns stand.
@@ -91,6 +92,7 @@ pub class State
   getter filter : String
   getter editing : Bool
   getter helping : Bool
+  getter detailing : Bool
   getter cursor : Int32
   # The first line the table shows.
   getter offset : Int32
@@ -108,6 +110,8 @@ pub class State
   @points : Array(Point)
   # How many samples before the last one is shown; nil follows the last.
   @back : Int32?
+  @described : ProcessRow?
+  @details : ProcessDetails
 
   def initialize(snapshot : Snapshot, @cpu_name : String)
     @lines = [] of Line
@@ -117,6 +121,7 @@ pub class State
     @filter = ""
     @editing = false
     @helping = false
+    @detailing = false
     @cursor = 0
     @offset = 0
     @doomed = [] of ProcessRow
@@ -128,6 +133,8 @@ pub class State
     @past = [snapshot]
     @points = [] of Point
     @back = nil
+    @described = nil
+    @details = ProcessDetails.new("", "", "")
     arrange
   end
 
@@ -216,6 +223,37 @@ pub class State
     @lines[@cursor]?
   end
 
+  # The process the details are about: of a program, the one that uses most.
+  def subject : ProcessRow?
+    line = current
+    return nil unless @detailing && line.is_a?(Line)
+    line.members[0]
+  end
+
+  # The subject, if its details have not been asked for yet.
+  def undescribed : ProcessRow?
+    row = subject
+    known = @described
+    return nil unless row.is_a?(ProcessRow)
+    known.is_a?(ProcessRow) && known.same?(row) ? nil : row
+  end
+
+  def describe(row : ProcessRow, details : ProcessDetails) : Nil
+    @described = row
+    @details = details
+  end
+
+  # The subject's details, empty until they have been asked for.
+  def details : ProcessDetails
+    undescribed.is_a?(ProcessRow) ? ProcessDetails.new("", "", "") : @details
+  end
+
+  # The name of process *pid* in the sample on the screen, or "".
+  def name_of(pid : UInt64) : String
+    found = snapshot.processes.find { |row| row.pid == pid }
+    found.is_a?(ProcessRow) ? found.name : ""
+  end
+
   # The processes to end, once, after the person said yes.
   def take_confirmed : Array(ProcessRow)
     rows = @confirmed
@@ -294,6 +332,7 @@ pub class State
     when KeyKind::Right    then sort_by(1)
     when KeyKind::Home     then top
     when KeyKind::Delete   then ask
+    when KeyKind::Enter    then @detailing = !@detailing
     when KeyKind::Space
       @back = paused ? nil : 0
       arrange
@@ -304,7 +343,9 @@ pub class State
 
   # Out of the last thing gone into.
   private def leave : Nil
-    if !@filter.empty?
+    if @detailing
+      @detailing = false
+    elsif !@filter.empty?
       search("")
     elsif paused
       @back = nil

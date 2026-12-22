@@ -1,7 +1,7 @@
 module tests/end_process_test
 
 import std/process::{Process, ChildProcess, Redirect}
-import wintop/winapi::{EndError, Native, end_process}
+import wintop/winapi::{EndError, Native, end_process, process_details}
 
 # A program that would run for a minute if nobody ended it.
 def victim : ChildProcess
@@ -39,4 +39,16 @@ test "a pid nobody has, and wintop's own, are refused" do
   # Windows gives out multiples of four.
   assert_eq "it has already ended", reason(end_process(0xFFFFFFF0_u64, 0_u64))
   assert_eq "this is wintop; q quits", reason(end_process(Process.pid.to_u64, 0_u64))
+end
+
+test "a process's path and command line are its own, and not another's" do
+  child = victim
+  pid = child.pid.to_u64
+  details = process_details(pid, started(pid))
+  assert details.path.downcase.ends_with?("ping.exe"), details.path
+  assert details.command.includes?("-n 60 127.0.0.1"), details.command
+  assert !details.user.empty?
+  assert_eq "", process_details(pid, started(pid) - 1_u64).path
+  child.kill
+  child.wait
 end

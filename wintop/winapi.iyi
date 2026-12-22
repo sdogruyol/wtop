@@ -4,13 +4,15 @@
 module wintop/winapi
 
 import std/int
-import wintop/wide::{narrow, wide}
+import wintop/wide::{narrow, narrow_until_zero, wide}
 
 @[Link("ntdll")]
 lib ::LibWintopNt
   # The class numbers: 5 is SystemProcessInformation, 8 is
   # SystemProcessorPerformanceInformation.
   fun NtQuerySystemInformation(kind : UInt32, info : Void*, length : UInt32, needed : UInt32*) : Int32
+  # Class 60 is ProcessCommandLineInformation.
+  fun NtQueryInformationProcess(process : Void*, kind : UInt32, info : Void*, length : UInt32, needed : UInt32*) : Int32
 end
 
 lib ::LibWintopKernel
@@ -41,12 +43,17 @@ lib ::LibWintopKernel
   fun GetCurrentProcessId : Int32
   fun GetLastError : Int32
   fun GetSystemTimeAsFileTime(time : Int64*) : Void
+  fun QueryFullProcessImageNameW(process : Void*, flags : Int32, path : UInt16*, size : Int32*) : Int32
 end
 
 @[Link("advapi32")]
 lib ::LibWintopRegistry
   fun RegGetValueW(key : Void*, subkey : UInt16*, value : UInt16*, flags : UInt32,
                    type : UInt32*, data : Void*, size : UInt32*) : Int32
+  fun OpenProcessToken(process : Void*, access : UInt32, token : Void**) : Int32
+  fun GetTokenInformation(token : Void*, kind : UInt32, info : Void*, length : UInt32, needed : UInt32*) : Int32
+  fun LookupAccountSidW(system : UInt16*, sid : Void*, name : UInt16*, name_size : UInt32*,
+                        domain : UInt16*, domain_size : UInt32*, use : UInt32*) : Int32
 end
 
 # A logical processor's time since boot, in 100 ns units. *total* includes
@@ -78,6 +85,17 @@ pub struct RawProcess
   def initialize(@pid : UInt64, @name : String, @threads : Int32, @started : UInt64, @cpu_time : UInt64,
                  @memory : UInt64, @parent : UInt64 = 0_u64, @handles : Int32 = 0, @priority : Int32 = 0,
                  @moved : UInt64 = 0_u64)
+  end
+end
+
+# What is asked of one process when a person looks at it. Empty where
+# Windows does not say.
+pub struct ProcessDetails
+  getter path : String
+  getter command : String
+  getter user : String
+
+  def initialize(@path : String, @command : String, @user : String)
   end
 end
 
@@ -162,6 +180,56 @@ pub def end_process(pid : UInt64, started : UInt64) : Nil | EndError
 
   return refusal if LibWintopKernel.TerminateProcess(process, 1) == 0
   nil
+end
+
+# The path, the command line and the user of process *pid*, if it is still
+# the one that started at *started*.
+pub def process_details(pid : UInt64, started : UInt64) : ProcessDetails
+  unknown = ProcessDetails.new("", "", "")
+  process = LibWintopKernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid.to_u32)
+  return unknown if process.address == 0_u64
+  defer LibWintopKernel.CloseHandle(process)
+  created = 0_u64
+  exited = 0_u64
+  kernel = 0_u64
+  user = 0_u64
+  LibWintopKernel.GetProcessTimes(process, pointerof(created), pointerof(exited), pointerof(kernel), pointerof(user))
+  return unknown if created != started
+
+  size = 1024
+  buffer = Pointer(UInt16).malloc(size.to_u64)
+  found = LibWintopKernel.QueryFullProcessImageNameW(process, 0, buffer, pointerof(size))
+  ProcessDetails.new(found == 0 ? "" : narrow(buffer, size), command_line(process), user_name(process))
+end
+
+def command_line(process : Pointer(Void)) : String
+  # The longest command line Windows allows, and the string's own header.
+  length = 65_552_u32
+  buffer = Pointer(UInt8).malloc(length.to_u64)
+  needed = 0_u32
+  return "" if LibWintopNt.NtQueryInformationProcess(process, 60_u32, buffer.as(Void*), length, pointerof(needed)) < 0
+  bytes = buffer.as(Pointer(UInt16)).value.to_i32
+  text = (buffer + 8).as(Pointer(UInt64)).value
+  text == 0_u64 ? "" : narrow(Pointer(UInt16).new(text), bytes // 2)
+end
+
+def user_name(process : Pointer(Void)) : String
+  token = Pointer(Void).new(0_u64)
+  # 8 is TOKEN_QUERY, and class 1 is TokenUser: a pointer to the SID first.
+  return "" if LibWintopRegistry.OpenProcessToken(process, 8_u32, pointerof(token)) == 0
+  defer LibWintopKernel.CloseHandle(token)
+  info = Pointer(UInt64).malloc(32_u64)
+  needed = 0_u32
+  return "" if LibWintopRegistry.GetTokenInformation(token, 1_u32, info.as(Void*), 256_u32, pointerof(needed)) == 0
+  name = Pointer(UInt16).malloc(256_u64)
+  domain = Pointer(UInt16).malloc(256_u64)
+  name_size = 256_u32
+  domain_size = 256_u32
+  use = 0_u32
+  sid = Pointer(Void).new(info[0])
+  done = LibWintopRegistry.LookupAccountSidW(Pointer(UInt16).new(0_u64), sid, name, pointerof(name_size),
+    domain, pointerof(domain_size), pointerof(use))
+  done == 0 ? "" : narrow_until_zero(name, 256)
 end
 
 # The last call's failure, in words.

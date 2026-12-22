@@ -6,7 +6,7 @@ import std/text
 import std/time::{Time}
 import wintop/drawing::{Screen}
 import wintop/sampling::{Sampler, Snapshot, ProcessRow}
-import wintop/winapi::{NativeError, EndError, end_process}
+import wintop/winapi::{NativeError, EndError, end_process, process_details}
 import wintop/monitor::{State}
 import wintop/view::{frame}
 import itui/src/tui::{KeyEvent, Terminal}
@@ -69,6 +69,13 @@ def end_confirmed(state : State) : Bool
   refused.size < rows.size
 end
 
+# Asks Windows about the process whose details are open, once.
+def describe(state : State) : Nil
+  row = state.undescribed
+  state.describe(row, process_details(row.pid, row.started)) if row.is_a?(ProcessRow)
+  nil
+end
+
 def once(columns : Int32, rows : Int32) : Nil
   sampler = Sampler.new
   state = start(sampler)
@@ -103,6 +110,7 @@ def watch(sampler : Sampler, state : State) : Nil
     running = true
     while running
       rows, columns = size
+      describe(state)
       screen.draw(frame(state, columns, rows))
       wait = due - now_ms
       wait = 0_i64 if wait < 0_i64

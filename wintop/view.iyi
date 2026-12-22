@@ -9,7 +9,7 @@ import std/text
 import wintop/counters::{GpuInfo}
 import wintop/drawing::*
 import wintop/monitor::{Grouping, Heading, Line, Place, State, SortKey}
-import wintop/sampling::{DiskRow}
+import wintop/sampling::{DiskRow, ProcessRow}
 import itui/src/tui::{Ansi, Color, HelpBar, KeyBinding}
 
 pub MIN_COLUMNS = 50
@@ -17,6 +17,10 @@ pub MIN_ROWS    = 14
 
 # The narrowest terminal with room for the panels beside the processes.
 SIDE_FROM = 84
+
+# The rows of the details panel, and the fewest left to the processes.
+DETAILS_HEIGHT = 8
+LEAST_TABLE    = 7
 
 KEYS = [
   {"↑ ↓  j k", "move"},
@@ -28,11 +32,12 @@ KEYS = [
   {"g", "one line for each program"},
   {"e", "processes as a tree"},
   {"f  /", "filter by name or pid"},
+  {"Enter", "details of the process"},
   {"x  Delete", "end it, after asking"},
   {"Space", "hold the picture still"},
   {"[  ]", "go back and forward in time"},
   {"+ -", "sample less or more often"},
-  {"Esc", "leave the filter, the past"},
+  {"Esc", "leave details, filter, the past"},
   {"q  Ctrl-C", "quit"},
 ]
 
@@ -58,7 +63,7 @@ pub def frame(state : State, columns : Int32, rows : Int32) : Array(String)
 
   lines = cpu_panel(state, columns, top)
   left = side == 0 ? [] of String : side_panels(state, side, bottom)
-  right = process_panel(state, columns - side, bottom, side + 1, top + 1)
+  right = processes(state, columns - side, bottom, side + 1, top + 1)
   bottom.times { |i| lines << (side == 0 ? right[i] : left[i] + right[i]) }
   lines << footer(state, columns)
   lines
@@ -287,6 +292,18 @@ def table_columns(inner : Int32, gpu : Bool) : Array(Column)
   columns.map { |column| column.key == SortKey::Name ? Column.new(column.key, column.title, inner - taken) : column }
 end
 
+# The table, under the details when they are open. *left* and *top* are
+# where the panel starts on the screen.
+def processes(state : State, width : Int32, height : Int32, left : Int32, top : Int32) : Array(String)
+  subject = state.subject
+  if subject.is_a?(ProcessRow) && height >= DETAILS_HEIGHT + LEAST_TABLE
+    lines = details_panel(state, subject, width, DETAILS_HEIGHT)
+    process_panel(state, width, height - DETAILS_HEIGHT, left, top + DETAILS_HEIGHT).each { |line| lines << line }
+    return lines
+  end
+  process_panel(state, width, height, left, top)
+end
+
 def process_panel(state : State, width : Int32, height : Int32, left : Int32, top : Int32) : Array(String)
   inner = width - 2
   columns = table_columns(inner, state.snapshot.gpu.is_a?(GpuInfo))
@@ -365,6 +382,38 @@ def little_graph(values : Array(Float64), width : Int32) : String
   paint(strokes(scaled(values, 4.0), width, 1)[0], Palette.cpu)
 end
 
+def details_panel(state : State, row : ProcessRow, width : Int32, height : Int32) : Array(String)
+  details = state.details
+  inner = width - 2
+  now = state.snapshot.time
+  age = now > row.started ? (now - row.started) // 10_000_000_u64 : 0_u64
+  parent = state.name_of(row.parent)
+  facts = ["running #{uptime_text(age)}"]
+  facts << "user #{plain(details.user)}" unless details.user.empty?
+  facts << "by #{plain(parent)} (#{row.parent})" unless parent.empty?
+  numbers = "#{row.threads} threads  #{row.handles} handles  priority #{row.priority}"
+
+  lines = [
+    fact("path", details.path, inner),
+    fact("command", details.command, inner),
+    fit(facts.join("  "), inner),
+    fit(numbers, inner),
+  ]
+  line = Line.new(row, [row])
+  current = state.current
+  line = current if current.is_a?(Line)
+  history = state.trail(line, inner * 2)
+  most = 0.0
+  history.each { |value| most = value if value > most }
+  strokes(scaled(history, 4.0), inner, height - 2 - lines.size).each { |drawn| lines << paint(drawn, Palette.cpu) }
+  panel("#{plain(row.name)} (#{row.pid})", "CPU peak #{percent(most)}%", lines, width, height, Palette.memory)
+end
+
+def fact(label : String, text : String, width : Int32) : String
+  known = text.empty? ? "not known" : plain(text)
+  paint(fit(label, 9), Palette.dim) + fit(known, width - 9)
+end
+
 # ---- the last row, and the help
 
 # The question being asked, what came of the last one, or the keys.
@@ -385,11 +434,11 @@ def keys_line(state : State, width : Int32) : String
   bindings = if state.editing
                [bind("enter", "keep"), bind("esc", "clear")]
              elsif state.paused
-               [bind("[ ]", "back, forward"), bind("space", "return to now"), bind("↑↓", "select"), bind("q", "quit")]
+               [bind("[ ]", "back, forward"), bind("space", "return to now"), bind("↑↓", "select"), bind("enter", "details"), bind("q", "quit")]
              else
                [
                  bind("q", "quit"), bind("?", "keys"), bind("↑↓", "select"), bind("←→", "sort"),
-                 bind("f", "filter"), bind("g", "programs"), bind("e", "tree"),
+                 bind("enter", "details"), bind("f", "filter"), bind("g", "programs"), bind("e", "tree"),
                  bind("x", "end"), bind("[", "back in time"),
                ]
              end
