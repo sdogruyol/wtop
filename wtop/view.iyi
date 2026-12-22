@@ -12,7 +12,7 @@ import wtop/monitor::{Grouping, Heading, Line, Place, State, SortKey}
 import wtop/sampling::{DiskRow, ProcessRow, Snapshot}
 import wtop/themes::{THEMES}
 import wtop/width::{cut, fit, plain, right, width_of}
-import itui/src/tui::{Color, HelpBar, KeyBinding}
+import itui/src/tui::{Color}
 
 pub MIN_COLUMNS = 50
 pub MIN_ROWS    = 14
@@ -537,26 +537,22 @@ end
 # As many of the keys as fit.
 def keys_line(state : State, width : Int32) : String
   bindings = if state.editing
-               [bind("enter", "keep"), bind("esc", "clear")]
+               [{"enter", "keep"}, {"esc", "clear"}]
              elsif state.paused
-               [bind("[ ]", "back, forward"), bind("space", "return to now"), bind("↑↓", "select"), bind("enter", "details"), bind("q", "quit")]
+               [{"[ ]", "back, forward"}, {"space", "return to now"}, {"↑↓", "select"}, {"enter", "details"}, {"q", "quit"}]
              else
                [
-                 bind("q", "quit"), bind("?", "keys"), bind("↑↓", "select"), bind("←→", "sort"),
-                 bind("enter", "details"), bind("f", "filter"), bind("g", "programs"), bind("e", "tree"),
-                 bind("x", "end"), bind("[", "back in time"), bind("b", "busiest"),
+                 {"q", "quit"}, {"?", "keys"}, {"↑↓", "select"}, {"←→", "sort"},
+                 {"enter", "details"}, {"f", "filter"}, {"g", "programs"}, {"e", "tree"},
+                 {"x", "end"}, {"[", "back in time"}, {"b", "busiest"},
                ]
              end
   while !bindings.empty?
-    line = " " + HelpBar.new(bindings).render
+    line = " " + bindings.map { |binding| paint(binding[0], Palette.text, true) + " " + paint(binding[1], Palette.dim) }.join(paint(" • ", Palette.empty))
     return fit(line, width) if width_of(line) <= width
     bindings = bindings[0, bindings.size - 1]
   end
   " " * width
-end
-
-def bind(key : String, does : String) : KeyBinding
-  KeyBinding.on(key, key, does)
 end
 
 def help(width : Int32, height : Int32) : Array(String)
