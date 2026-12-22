@@ -7,8 +7,8 @@ A resource monitor for the Windows terminal, in the manner of btop, written in
 - A process table with CPU, GPU, memory and I/O, and a small CPU graph on each
   line.
 - One line for each program, or the processes as a tree.
-- The last 300 samples are kept whole. Go back to the moment of a spike and
-  see which process it was.
+- The last 300 samples are kept whole. Go back to the moment of a spike, or
+  have it found with `b`, and see which process it was.
 - Which process has a port open: filter by `:8080`. The details of a process
   tell its ports and whom it is connected to.
 - One exe, no administrator rights, no configuration to write.
@@ -42,6 +42,7 @@ iyi build --release wintop.iyi -o wintop.exe
 | `x` or `Delete` | end the process, or all of the program, after asking; unsaved work is lost |
 | `Space` | hold the picture still |
 | `[` `]` | go back and forward in time |
+| `b` | go back to the busiest moment: of memory or the GPU when sorted by it, of the CPU otherwise |
 | `+` `-` | sample less or more often (250 ms to 5 s) |
 | `?` | the keys |
 | `q`, `Ctrl-C` | quit |

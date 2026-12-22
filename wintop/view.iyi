@@ -39,6 +39,7 @@ KEYS = [
   {"x  Delete", "end it, after asking"},
   {"Space", "hold the picture still"},
   {"[  ]", "go back and forward in time"},
+  {"b", "go back to the busiest moment"},
   {"+ -", "sample less or more often"},
   {"Esc", "leave details, filter, the past"},
   {"q  Ctrl-C", "quit"},
@@ -474,7 +475,7 @@ def keys_line(state : State, width : Int32) : String
                [
                  bind("q", "quit"), bind("?", "keys"), bind("↑↓", "select"), bind("←→", "sort"),
                  bind("enter", "details"), bind("f", "filter"), bind("g", "programs"), bind("e", "tree"),
-                 bind("x", "end"), bind("[", "back in time"),
+                 bind("x", "end"), bind("[", "back in time"), bind("b", "busiest"),
                ]
              end
   while !bindings.empty?

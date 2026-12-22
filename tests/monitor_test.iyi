@@ -15,14 +15,15 @@ def row(pid : Int32, name : String, cpu : Float64, memory : Int32, parent : Int3
   ProcessRow.new(pid.to_u64, name, pid, cpu, memory.to_u64, started.to_u64, parent: parent.to_u64)
 end
 
-def snapshot(rows : Array(ProcessRow), cores : Int32 = 4, at : Int32 = 0, gpu : GpuInfo? = nil, disks : Int32 = 1) : Snapshot
+def snapshot(rows : Array(ProcessRow), cores : Int32 = 4, at : Int32 = 0, gpu : GpuInfo? = nil, disks : Int32 = 1,
+             cpu : Float64 = 50.0, used : Int32 = 12) : Snapshot
   loads = [] of Float64
   cores.times { loads << 50.0 }
   drives = [] of DiskRow
   disks.times { drives << DiskRow.new("C", GIB * 100_u64, GIB, 1048576.0, 0.0, 90.0) }
   Snapshot.new(
-    time: at.to_u64 * SECOND, uptime: 90061_u64, cpu: 50.0, mhz: 3500, cores: loads,
-    memory: MemoryInfo.new(GIB * 16_u64, GIB * 4_u64, GIB, GIB * 8_u64, GIB * 32_u64), processes: rows,
+    time: at.to_u64 * SECOND, uptime: 90061_u64, cpu: cpu, mhz: 3500, cores: loads,
+    memory: MemoryInfo.new(GIB * 16_u64, GIB * (16 - used).to_u64, GIB, GIB * 8_u64, GIB * 32_u64), processes: rows,
     disks: drives, network: NetworkRow.new("Ethernet", 2048.0, 0.0), gpu: gpu
   )
 end
@@ -200,6 +201,21 @@ test "going back shows an old sample, which stays while new ones come" do
   type(s, " ")
   assert !s.paused
   assert_eq "newer.exe", s.lines[0].row.name
+end
+
+test "b goes to the busiest sample, of what the table is sorted by" do
+  s = state([row(1, "a.exe", 1.0, 1)])
+  s.update(snapshot([row(2, "busy.exe", 90.0, 1)], at: 1, cpu: 95.0))
+  s.update(snapshot([row(3, "full.exe", 1.0, 1)], at: 2, used: 15))
+  s.update(snapshot([row(4, "now.exe", 1.0, 1)], at: 3))
+  type(s, "b")
+  assert_eq "busy.exe", s.lines[0].row.name
+  assert_eq 2, s.seconds_ago
+  assert s.notice.includes?("CPU was busiest here, at 95%, in the last 3 s")
+  type(s, "mb")
+  assert_eq "full.exe", s.lines[0].row.name
+  type(s, " ")
+  assert_eq "now.exe", s.lines[0].row.name
 end
 
 test "the past is bounded, and a held sample moves up when it falls out" do

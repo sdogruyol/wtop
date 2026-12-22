@@ -409,6 +409,7 @@ pub class State
     when "f", "/" then @editing = true
     when "x"      then ask
     when "?"      then @helping = true
+    when "b"      then busiest
     when "[", "," then travel(1)
     when "]", "." then travel(-1)
     when "+", "=" then @interval += 1 if @interval < INTERVALS.size - 1
@@ -459,6 +460,40 @@ pub class State
       @back = target < @past.size ? target : @past.size - 1
     end
     arrange
+  end
+
+  # To the kept sample with the highest load: of the GPU or memory when the
+  # table is sorted by that, of the processor otherwise.
+  private def busiest : Nil
+    what = "CPU"
+    what = "memory" if @sort == SortKey::Memory
+    what = "GPU" if @sort == SortKey::Gpu
+    top = 0
+    most = -1.0
+    @past.each_with_index do |sample, i|
+      load = load_of(sample)
+      # Of equals the last.
+      if load >= most
+        most = load
+        top = i
+      end
+    end
+    @back = @past.size - 1 - top
+    @notice = "The #{what} was busiest here, at #{most.round.to_i}%, in the last #{(@past[@past.size - 1].time - @past[0].time) // 10_000_000_u64} s"
+    @cursor = 0
+    @followed = nil
+    arrange
+  end
+
+  private def load_of(sample : Snapshot) : Float64
+    if @sort == SortKey::Memory
+      memory = sample.memory
+      return memory.total == 0_u64 ? 0.0 : memory.used.to_f64 * 100.0 / memory.total.to_f64
+    elsif @sort == SortKey::Gpu
+      gpu = sample.gpu
+      return gpu.is_a?(GpuInfo) ? gpu.load : 0.0
+    end
+    sample.cpu
   end
 
   private def ask : Nil
