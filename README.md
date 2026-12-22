@@ -39,6 +39,7 @@ Delete `%LOCALAPPDATA%\Programs\wtop` and `%APPDATA%\wtop`, and take the first o
 
 - ⏪ **Go back in time.** The last 300 samples are kept, processes and all.
 - 🔒 **Find who is using a file.** Paste its path, and end what holds it.
+- 🌐 **See who is using the network.** Every process has its own traffic, on Windows 11 24H2 and later.
 - 🔌 **Find who has a port open.** Type `:3000` and there it is.
 - 📈 **Find what leaks.** Sort by how much memory grew.
 - 🏷️ **Know your `svchost.exe`.** Each is shown with the services it runs, and found by them.
@@ -89,6 +90,7 @@ Press `?` in wtop to see them all. These are enough to start:
 | `f` | filter by name, service, pid, `:port` or the path of a file |
 | `g` / `e` | group by program / show as a tree |
 | `b` | go back to the busiest moment |
+| `w` | sort by who uses the network most |
 | `x` | end the process, after asking |
 | `q` | quit |
 
@@ -100,11 +102,11 @@ Press `?` in wtop to see them all. These are enough to start:
 | **Move and sort** | |
 | `↑` `↓` `PgUp` `PgDn` `Home` `End`, `j` `k`, the wheel, a click | move in the table |
 | `←` `→`, or a click on a heading | sort by another column |
-| `c` `m` `i` `u` `p` `n` `t` | sort by CPU, memory, I/O, GPU, pid, name, threads |
+| `c` `m` `i` `w` `u` `p` `n` `t` | sort by CPU, memory, I/O, network, GPU, pid, name, threads |
 | `d` | sort by how much memory grew since the oldest of the last 300 samples |
 | `r` | reverse the order |
 | **Look closer** | |
-| `Enter` | details: path, command line, services, user, parent, ports, connections, GPU memory, CPU graph |
+| `Enter` | details: path, command line, services, user, parent, ports, connections, traffic, GPU memory, CPU graph |
 | `f` or `/` | filter by name, service or pid, by open port as `:8080`, or by a file in use as `C:\file`; `Enter` keeps it, `Esc` clears it |
 | `g` | one line for each program |
 | `e` | the processes as a tree |
@@ -142,6 +144,9 @@ Two readings depend on your hardware:
 <summary><b>The fine print</b></summary>
 
 - I/O is everything a process reads and writes: disks, network and pipes.
+- Net is what a process receives and sends through its sockets, to other programs on the same machine
+  too. Windows counts it from Windows 11 24H2 on; before that there is no such column. A `?` is a process
+  Windows tells only administrators about.
 - A GPU's load is that of its busiest engine.
 - A process's GPU memory is what it has there now, which may be less than what Task Manager shows: its
   numbers can add up to more than the GPU has in use.

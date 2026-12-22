@@ -20,8 +20,9 @@ pub enum SortKey : Int32
   Memory  = 3
   Growth  = 4
   Io      = 5
-  Gpu     = 6
-  Cpu     = 7
+  Net     = 6
+  Gpu     = 7
+  Cpu     = 8
 end
 
 # Every process on its own, one line for a program and all its processes, or
@@ -43,8 +44,8 @@ end
 
 PARTS       = [Part::Cpu, Part::Memory, Part::Gpu, Part::Disks, Part::Network]
 PART_NAMES  = ["cpu", "memory", "gpu", "disks", "network"]
-SORT_KEYS   = [SortKey::Pid, SortKey::Name, SortKey::Threads, SortKey::Memory, SortKey::Growth, SortKey::Io, SortKey::Gpu, SortKey::Cpu]
-SORT_NAMES  = ["pid", "name", "threads", "memory", "growth", "io", "gpu", "cpu"]
+SORT_KEYS   = [SortKey::Pid, SortKey::Name, SortKey::Threads, SortKey::Memory, SortKey::Growth, SortKey::Io, SortKey::Net, SortKey::Gpu, SortKey::Cpu]
+SORT_NAMES  = ["pid", "name", "threads", "memory", "growth", "io", "net", "gpu", "cpu"]
 GROUPINGS   = [Grouping::Flat, Grouping::Program, Grouping::Tree]
 GROUP_NAMES = ["flat", "program", "tree"]
 
@@ -424,6 +425,11 @@ pub class State
     found.is_a?(ProcessRow) ? found.name : ""
   end
 
+  # Whether it is known of any process what goes through its sockets.
+  def counts_traffic? : Bool
+    snapshot.processes.any? { |row| row.counted? }
+  end
+
   # The processes to end, once, after the person said yes.
   def take_confirmed : Array(ProcessRow)
     rows = @confirmed
@@ -522,6 +528,7 @@ pub class State
     when "n"      then sort_on(SortKey::Name)
     when "t"      then sort_on(SortKey::Threads)
     when "i"      then sort_on(SortKey::Io)
+    when "w"      then sort_on(SortKey::Net)
     when "u"      then sort_on(SortKey::Gpu)
     when "r"      then reverse
     when "g"      then group_by(Grouping::Program)
@@ -801,6 +808,8 @@ pub class State
     io = 0.0
     gpu = 0.0
     gpu_memory = 0_u64
+    down = -1.0
+    up = -1.0
     rows.each do |row|
       threads += row.threads
       handles += row.handles
@@ -809,12 +818,17 @@ pub class State
       io += row.io
       gpu += row.gpu
       gpu_memory += row.gpu_memory
+      if row.counted?
+        # What is known of some is worth telling.
+        down = (down < 0.0 ? 0.0 : down) + row.down
+        up = (up < 0.0 ? 0.0 : up) + row.up
+      end
     end
     first = rows[0]
     ProcessRow.new(
       pid: first.pid, name: first.name, threads: threads, cpu: cpu, memory: memory, started: first.started,
       parent: first.parent, io: io, gpu: gpu > 100.0 ? 100.0 : gpu, handles: handles, priority: first.priority,
-      gpu_memory: gpu_memory
+      gpu_memory: gpu_memory, down: down, up: up
     )
   end
 
@@ -897,6 +911,7 @@ pub class State
     in SortKey::Memory  then row.memory.to_f64
     in SortKey::Growth  then line.growth.to_f64
     in SortKey::Io      then row.io
+    in SortKey::Net     then row.traffic
     in SortKey::Gpu     then row.gpu
     in SortKey::Cpu     then row.cpu
     in SortKey::Name    then 0.0

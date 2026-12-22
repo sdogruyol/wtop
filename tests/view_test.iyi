@@ -23,7 +23,7 @@ def machine(cores : Int32, disks : Int32, gpus : Int32) : Snapshot
     rows << ProcessRow.new(
       pid: (i + 1).to_u64 * 4_u64, name: i % 9 == 4 ? "微信🎮微信微信微信微信微信.exe" : "a_rather_long_process_name_#{i % 9}.exe", threads: 999, cpu: 100.0,
       memory: GIB * 1000_u64, started: i.to_u64, parent: i.to_u64 * 4_u64, io: 1.0e15, gpu: 100.0,
-      gpu_memory: GIB * 1000_u64
+      gpu_memory: GIB * 1000_u64, down: 9.9e14, up: 9.9e14
     )
   end
   loads = [] of Float64
@@ -59,7 +59,7 @@ SIZES = [{50, 14}, {83, 20}, {84, 14}, {84, 24}, {100, 30}, {137, 41}, {240, 70}
 # Every size with every way of looking, each line as wide as the terminal.
 def holds(cores : Int32, disks : Int32, gpus : Int32) : Nil
   taken = machine(cores, disks, gpus)
-  ["", "g", "e", "\r", "g\r", "x", "gx", "fname", "f微信", "f:", "f微信\r\r", "f", "?", " ", "ne\e[F", "d", "1", "2\r", "3 ", "25", "134", "235", "2345", "12345\r", "fC:\\no\r", "fC:\\no"].each do |keys|
+  ["", "g", "e", "\r", "g\r", "x", "gx", "fname", "f微信", "f:", "f微信\r\r", "f", "?", " ", "ne\e[F", "d", "w", "1", "2\r", "3 ", "25", "134", "235", "2345", "12345\r", "fC:\\no\r", "fC:\\no"].each do |keys|
     state = State.new(taken, "A processor with quite a long name indeed @ 3.00GHz")
     state.update(taken)
     KeyEvent.parse_all(keys).each { |key| state.press(key) }

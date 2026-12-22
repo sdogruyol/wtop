@@ -32,9 +32,8 @@ KEYS = [
   {"↑ ↓  j k", "move"},
   {"PgUp PgDn Home End", "move further"},
   {"← →", "sort by the column beside"},
-  {"c m i u", "sort by CPU, memory, I/O, GPU"},
-  {"p n t", "sort by pid, name, threads"},
-  {"d", "sort by how much memory grew"},
+  {"c m i w u", "sort by CPU, memory, I/O, network, GPU"},
+  {"p n t d", "by pid, name, threads, memory growth"},
   {"r", "reverse the order"},
   {"g", "one line for each program"},
   {"e", "processes as a tree"},
@@ -369,13 +368,14 @@ struct Column
 end
 
 # The columns that fit, a space between two. The name has what is left.
-def table_columns(inner : Int32, gpu : Bool, growth : Bool) : Array(Column)
+def table_columns(inner : Int32, gpu : Bool, net : Bool, sort : SortKey) : Array(Column)
   columns = [Column.new(SortKey::Pid, "PID", 6), Column.new(SortKey::Name, "Name", 0)]
   columns << Column.new(nil, "", 6) if inner >= 66
   columns << Column.new(SortKey::Threads, "Thr", 5) if inner >= 80
   columns << Column.new(SortKey::Memory, "Memory", 9)
-  columns << Column.new(SortKey::Growth, "Growth", 9) if growth || inner >= 100
+  columns << Column.new(SortKey::Growth, "Growth", 9) if sort == SortKey::Growth || inner >= 106
   columns << Column.new(SortKey::Io, "I/O", 6) if inner >= 58
+  columns << Column.new(SortKey::Net, "Net", 6) if sort == SortKey::Net || (net && inner >= 76)
   columns << Column.new(SortKey::Gpu, "GPU%", 6) if gpu && inner >= 72
   columns << Column.new(SortKey::Cpu, "CPU%", 6)
   taken = columns.size - 1
@@ -399,7 +399,7 @@ end
 
 def process_panel(state : State, width : Int32, height : Int32, left : Int32, top : Int32) : Array(String)
   inner = width - 2
-  columns = table_columns(inner, !state.snapshot.gpus.empty?, state.sort == SortKey::Growth)
+  columns = table_columns(inner, !state.snapshot.gpus.empty?, state.counts_traffic?, state.sort)
 
   headings = [] of Heading
   titles = [] of String
@@ -456,6 +456,7 @@ def process_line(state : State, line : Line, columns : Array(Column)) : String
     in SortKey::Memory  then right(size_text(row.memory), width)
     in SortKey::Growth  then growth_cell(line.growth, width)
     in SortKey::Io      then quiet(rate_text(row.io), row.io < 1.0, width)
+    in SortKey::Net     then row.counted? ? quiet(rate_text(row.traffic), row.traffic < 1.0, width) : quiet("?", true, width)
     in SortKey::Gpu     then quiet(percent(row.gpu), row.gpu < 0.05, width)
     in SortKey::Cpu
       # A quarter of the machine is a lot for one process.
@@ -511,6 +512,7 @@ def details_panel(state : State, row : ProcessRow, width : Int32, height : Int32
   facts << "user #{plain(details.user)}" unless details.user.empty?
   facts << "by #{plain(parent)} (#{row.parent})" unless parent.empty?
   numbers = "#{row.threads} threads  #{row.handles} handles  priority #{priority_text(row.priority)}"
+  numbers += "  ▼ #{rate_text(row.down)}/s ▲ #{rate_text(row.up)}/s" if row.counted?
   numbers += "  GPU memory #{size_text(row.gpu_memory)}" if row.gpu_memory > 0_u64
 
   lines = [

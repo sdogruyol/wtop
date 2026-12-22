@@ -489,3 +489,24 @@ test "a battery tells how long it lasts" do
   assert_eq "battery 84% charging", battery_text(Battery.new(84, true, 0))
   assert_eq "battery 100%", battery_text(Battery.new(100, true, 0))
 end
+
+def talker(pid : Int32, name : String, down : Float64, up : Float64) : ProcessRow
+  ProcessRow.new(pid.to_u64, name, 1, 0.0, 1_u64, 0_u64, down: down, up: up)
+end
+
+test "w puts first who uses the network most, and last who is not known to" do
+  s = state([talker(10, "closed.exe", -1.0, -1.0), talker(20, "web.exe", 4096.0, 1024.0), talker(30, "quiet.exe", 0.0, 0.0), talker(40, "web.exe", 1024.0, 2048.0)])
+  assert s.counts_traffic?
+  type(s, "w")
+  assert_eq [20_u64, 40_u64, 30_u64, 10_u64], pids(s)
+  text = frame(s, 120, 40).map { |line| Ansi.strip(line) }
+  assert text.any? { |line| line.includes?("Net▼") }
+  assert text.any? { |line| line.includes?("web.exe") && line.includes?("5.0K") }
+  assert text.any? { |line| line.includes?("closed.exe") && line.includes?("     ? ") }
+  type(s, "\r")
+  assert Ansi.strip(frame(s, 120, 40).join("\n")).includes?("▼ 4.0K/s ▲ 1.0K/s")
+  type(s, "g")
+  assert_eq [8192.0, 0.0, -1.0], s.lines.map { |line| line.row.traffic }
+  # On a Windows that does not count there is no column.
+  assert !Ansi.strip(frame(state, 120, 40).join("\n")).includes?("Net")
+end

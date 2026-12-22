@@ -11,7 +11,8 @@ lib ::LibWtopNt
   # The class numbers: 5 is SystemProcessInformation, 8 is
   # SystemProcessorPerformanceInformation.
   fun NtQuerySystemInformation(kind : UInt32, info : Void*, length : UInt32, needed : UInt32*) : Int32
-  # Class 60 is ProcessCommandLineInformation.
+  # Class 60 is ProcessCommandLineInformation, 114 is
+  # ProcessNetworkIoCounters, which came with Windows 11 24H2.
   fun NtQueryInformationProcess(process : Void*, kind : UInt32, info : Void*, length : UInt32, needed : UInt32*) : Int32
 end
 
@@ -72,7 +73,9 @@ end
 # A process as the system lists it. *cpu_time* is kernel and user time since
 # it started, in 100 ns units; *memory* is its private working set in bytes,
 # the number Task Manager shows; *moved* is every byte it read or wrote, to
-# disks, pipes and the network alike.
+# disks, pipes and the network alike. *received* and *sent* are what went
+# through its sockets, if it is *counted*: Windows does not tell of every
+# process.
 pub struct RawProcess
   getter pid : UInt64
   getter parent : UInt64
@@ -84,10 +87,13 @@ pub struct RawProcess
   getter cpu_time : UInt64
   getter memory : UInt64
   getter moved : UInt64
+  getter counted : Bool
+  getter received : UInt64
+  getter sent : UInt64
 
   def initialize(@pid : UInt64, @name : String, @threads : Int32, @started : UInt64, @cpu_time : UInt64,
                  @memory : UInt64, @parent : UInt64 = 0_u64, @handles : Int32 = 0, @priority : Int32 = 0,
-                 @moved : UInt64 = 0_u64)
+                 @moved : UInt64 = 0_u64, @counted : Bool = false, @received : UInt64 = 0_u64, @sent : UInt64 = 0_u64)
   end
 end
 
@@ -144,6 +150,7 @@ impl Error for NativeError
 end
 
 PROCESS_INFORMATION    =                  5_u32
+NETWORK_COUNTERS       =                114_u32
 PROCESSOR_PERFORMANCE  =                  8_u32
 STATUS_LENGTH_MISMATCH =            -1073741820
 CORE_RECORD            =                     48
@@ -289,57 +296,95 @@ end
 
 # The reader keeps its buffer between samples; the process list is a few
 # hundred kilobytes and is asked for every tick.
+# What is kept of a process for as long as it runs: its name, so that it
+# stays one string, and a handle to ask about its traffic with, null if there
+# is none.
+struct Known
+  getter started : UInt64
+  getter name : String
+  getter handle : Pointer(Void)
+
+  def initialize(@started : UInt64, @name : String, @handle : Pointer(Void))
+  end
+end
+
 pub class Native
   @buffer : Pointer(UInt8)
   @capacity : Int32
-  # The names read last time, by pid, so a process keeps one string for as
-  # long as it runs.
-  @names : Hash(UInt64, {UInt64, String})
+  # The processes of the last reading, by pid.
+  @known : Hash(UInt64, Known)
+  # Received and sent, and whether this Windows counts them.
+  @traffic : Pointer(UInt64)
+  @counts : Bool
 
   def initialize
     @capacity = 1 << 20
     @buffer = Pointer(UInt8).malloc(@capacity.to_u64)
-    @names = Hash(UInt64, {UInt64, String}).new
+    @known = Hash(UInt64, Known).new
+    @traffic = Pointer(UInt64).malloc(2_u64)
+    @counts = false
+    # This process by the handle every process has of itself.
+    @counts = counted?(Pointer(Void).new(0xFFFFFFFFFFFFFFFF_u64))
   end
 
   # Every process but the idle one, which is the absence of work.
   def processes : Array(RawProcess) | NativeError
     length = query(PROCESS_INFORMATION)!
     list = Array(RawProcess).new(512)
-    names = Hash(UInt64, {UInt64, String}).new
+    present = Hash(UInt64, Known).new
     offset = 0
     while offset + 256 <= length
       record = @buffer + offset
       pid = word(record, 80)
       if pid != 0_u64
         started = word(record, 32)
-        known = @names[pid]?
-        name = if known.is_a?({UInt64, String}) && known[0] == started
-                 known[1]
-               else
-                 text = narrow(Pointer(UInt16).new(word(record, 64)), (half(record, 56) // 2_u32).to_i32)
-                 text.empty? ? "pid #{pid}" : text
-               end
-        names[pid] = {started, name}
+        known = @known[pid]?
+        unless known.is_a?(Known) && known.started == started
+          text = narrow(Pointer(UInt16).new(word(record, 64)), (half(record, 56) // 2_u32).to_i32)
+          known = Known.new(started, text.empty? ? "pid #{pid}" : text, open(pid))
+        end
+        present[pid] = known
+        counted = counted?(known.handle)
+        threads = half(record, 4, 32).to_i32
         list << RawProcess.new(
           pid: pid,
           parent: word(record, 88),
-          name: name,
-          threads: half(record, 4, 32).to_i32,
+          name: known.name,
+          threads: threads,
           handles: half(record, 96, 32).to_i32,
           priority: half(record, 72, 32).to_i32,
           started: started,
           cpu_time: word(record, 40) + word(record, 48),
           memory: word(record, 8),
-          moved: word(record, 232) + word(record, 240)
+          moved: word(record, 232) + word(record, 240),
+          counted: counted,
+          received: counted ? @traffic[0] : 0_u64,
+          sent: counted ? @traffic[1] : 0_u64
         )
       end
       step = half(record, 0, 32).to_i32
       break if step == 0
       offset += step
     end
-    @names = names
+    @known.each do |pid, old|
+      now = present[pid]?
+      LibWtopKernel.CloseHandle(old.handle) if old.handle.address != 0_u64 && !(now.is_a?(Known) && now.started == old.started)
+    end
+    @known = present
     list
+  end
+
+  # A handle to ask about a process's traffic with, null where that is
+  # refused or there is nothing to ask.
+  private def open(pid : UInt64) : Pointer(Void)
+    @counts ? LibWtopKernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid.to_u32) : Pointer(Void).new(0_u64)
+  end
+
+  # Reads what *process* received and sent, and answers whether it could.
+  private def counted?(process : Pointer(Void)) : Bool
+    return false if process.address == 0_u64
+    needed = 0_u32
+    LibWtopNt.NtQueryInformationProcess(process, NETWORK_COUNTERS, @traffic.as(Void*), 16_u32, pointerof(needed)) >= 0
   end
 
   # Every logical processor in this processor group.

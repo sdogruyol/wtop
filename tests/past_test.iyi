@@ -17,11 +17,12 @@ end
 
 def row(pid : Int32, cpu : Float64, started : Int32 = 0, name : String = "p", pages : Int32 = 1) : ProcessRow
   ProcessRow.new(pid.to_u64, name, pid, cpu, pages.to_u64 * 4096_u64, started.to_u64, parent: 4_u64, io: cpu * 1024.0,
-    gpu: cpu / 2.0, handles: 70_000 + pid, priority: 8, gpu_memory: pages.to_u64 * 8192_u64)
+    gpu: cpu / 2.0, handles: 70_000 + pid, priority: 8, gpu_memory: pages.to_u64 * 8192_u64,
+    down: pid % 8 == 0 ? -1.0 : cpu * 3.0, up: pid % 8 == 0 ? -1.0 : cpu)
 end
 
 def text(row : ProcessRow) : String
-  "#{row.pid} #{row.name} #{row.threads} #{row.cpu} #{row.memory} #{row.started} #{row.parent} #{row.io} #{row.gpu} #{row.handles} #{row.priority} #{row.gpu_memory}"
+  "#{row.pid} #{row.name} #{row.threads} #{row.cpu} #{row.memory} #{row.started} #{row.parent} #{row.io} #{row.gpu} #{row.handles} #{row.priority} #{row.gpu_memory} #{row.down} #{row.up}"
 end
 
 def texts(rows : Array(ProcessRow)) : Array(String)
