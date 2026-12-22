@@ -1,0 +1,43 @@
+module tests/sampling_test
+
+import wintop/sampling::{Sampler, busy, process_rows}
+import wintop/winapi::{CoreTimes, RawProcess}
+
+def raw(pid : UInt64, started : UInt64, cpu : UInt64) : RawProcess
+  RawProcess.new(pid, "p#{pid}", 1, started, cpu, 0_u64)
+end
+
+test "a core's load is the time it was not idle" do
+  assert_eq 75.0, busy(CoreTimes.new(100_u64, 1000_u64), CoreTimes.new(150_u64, 1200_u64))
+end
+
+test "a core with no time passed, or a counter that went back, is not busy" do
+  same = CoreTimes.new(5_u64, 10_u64)
+  assert_eq 0.0, busy(same, same)
+  assert_eq 0.0, busy(CoreTimes.new(5_u64, 10_u64), CoreTimes.new(4_u64, 9_u64))
+end
+
+test "a process's load is its share of the whole machine" do
+  before = {1_u64 => raw(1_u64, 7_u64, 100_u64)}
+  rows = process_rows(before, [raw(1_u64, 7_u64, 300_u64)], 800.0)
+  assert_eq 25.0, rows[0].cpu
+end
+
+test "a new process, or a pid used again, starts from zero" do
+  before = {1_u64 => raw(1_u64, 7_u64, 100_u64)}
+  rows = process_rows(before, [raw(1_u64, 8_u64, 300_u64), raw(2_u64, 9_u64, 300_u64)], 800.0)
+  assert_eq 0.0, rows[0].cpu
+  assert_eq 0.0, rows[1].cpu
+end
+
+test "this machine answers with sensible numbers" do
+  sampler = Sampler.new
+  sampler.sample.or_panic
+  sleep 100
+  now = sampler.sample.or_panic
+  assert now.cores.size > 0
+  assert now.cpu >= 0.0 && now.cpu <= 100.0
+  assert now.memory.used > 0_u64 && now.memory.used <= now.memory.total
+  assert now.processes.any? { |row| row.name == "System" && row.pid == 4_u64 }
+  assert now.processes.all? { |row| row.cpu >= 0.0 && row.cpu <= 100.0 }
+end

@@ -1,0 +1,103 @@
+# Two readings of the machine and what happened between them. The counters
+# only grow, so every percentage is a difference over a difference.
+module wintop/sampling
+
+import std/int
+import wintop/winapi::{Native, NativeError, CoreTimes, RawProcess, MemoryInfo}
+
+# A process between two readings. *cpu* is its share of the whole machine,
+# 0 to 100, as Task Manager counts it.
+pub struct ProcessRow
+  getter pid : UInt64
+  getter name : String
+  getter threads : Int32
+  getter cpu : Float64
+  getter memory : UInt64
+
+  def initialize(@pid : UInt64, @name : String, @threads : Int32, @cpu : Float64, @memory : UInt64)
+  end
+end
+
+pub struct Snapshot
+  getter cpu : Float64
+  getter cores : Array(Float64)
+  getter memory : MemoryInfo
+  getter processes : Array(ProcessRow)
+  getter uptime : UInt64
+
+  def initialize(@cpu : Float64, @cores : Array(Float64), @memory : MemoryInfo,
+                 @processes : Array(ProcessRow), @uptime : UInt64)
+  end
+end
+
+# How busy a processor was between two readings, 0 to 100.
+pub def busy(before : CoreTimes, after : CoreTimes) : Float64
+  share(gained(before.total, after.total) - gained(before.idle, after.idle), gained(before.total, after.total))
+end
+
+# What a counter gained; one that went back gained nothing.
+def gained(before : UInt64, after : UInt64) : Float64
+  after > before ? (after - before).to_f64 : 0.0
+end
+
+def share(part : Float64, whole : Float64) : Float64
+  return 0.0 if whole <= 0.0
+  percent = part * 100.0 / whole
+  percent < 0.0 ? 0.0 : (percent > 100.0 ? 100.0 : percent)
+end
+
+# The rows for *after*, against the readings in *before*. A pid Windows gave
+# to a new process is told apart by when it started; a process with no
+# earlier reading has used nothing yet that can be placed in time.
+pub def process_rows(before : Hash(UInt64, RawProcess), after : Array(RawProcess), elapsed : Float64) : Array(ProcessRow)
+  after.map do |process|
+    cpu = 0.0
+    old = before[process.pid]?
+    if old.is_a?(RawProcess) && old.started == process.started
+      cpu = share(gained(old.cpu_time, process.cpu_time), elapsed)
+    end
+    ProcessRow.new(process.pid, process.name, process.threads, cpu, process.memory)
+  end
+end
+
+pub class Sampler
+  @native : Native
+  @cores : Array(CoreTimes)
+  @processes : Hash(UInt64, RawProcess)
+  getter cpu_name : String
+
+  def initialize
+    @native = Native.new
+    @cores = [] of CoreTimes
+    @processes = Hash(UInt64, RawProcess).new
+    @cpu_name = @native.cpu_name
+  end
+
+  # Reads the machine and answers what changed since the last call. The
+  # first call has nothing to compare with and answers zeros.
+  def sample : Snapshot | NativeError
+    cores = @native.cores!
+    processes = @native.processes!
+    memory = @native.memory!
+
+    loads = [] of Float64
+    elapsed = 0.0
+    idle = 0.0
+    if @cores.size == cores.size
+      cores.each_with_index do |core, i|
+        loads << busy(@cores[i], core)
+        elapsed += gained(@cores[i].total, core.total)
+        idle += gained(@cores[i].idle, core.idle)
+      end
+    else
+      cores.size.times { loads << 0.0 }
+    end
+    rows = process_rows(@processes, processes, elapsed)
+
+    @cores = cores
+    seen = Hash(UInt64, RawProcess).new
+    processes.each { |process| seen[process.pid] = process }
+    @processes = seen
+    Snapshot.new(share(elapsed - idle, elapsed), loads, memory, rows, @native.uptime_seconds)
+  end
+end
