@@ -4,7 +4,7 @@ module wtop/monitor
 import std/int
 import std/text
 import std/traits
-import wtop/past::{Past}
+import wtop/past::{Event, Past}
 import wtop/sampling::{Snapshot, ProcessRow}
 import wtop/services::{Service}
 import wtop/sockets::{Socket}
@@ -48,6 +48,10 @@ SORT_KEYS   = [SortKey::Pid, SortKey::Name, SortKey::Threads, SortKey::Memory, S
 SORT_NAMES  = ["pid", "name", "threads", "memory", "growth", "io", "net", "gpu", "cpu"]
 GROUPINGS   = [Grouping::Flat, Grouping::Program, Grouping::Tree]
 GROUP_NAMES = ["flat", "program", "tree"]
+
+# The keys that do something while the list of what started and ended is
+# shown; the others are about a table that is not there.
+EVENT_KEYS = ["q", "Q", "a", "?", "T", "b", "[", "]", ",", ".", "+", "=", "-", "1", "2", "3", "4", "5"]
 
 INTERVALS = [250, 500, 1000, 2000, 5000]
 
@@ -127,6 +131,11 @@ pub class State
   getter cursor : Int32
   # The first line the table shows.
   getter offset : Int32
+  # Whether what started and ended is shown instead of the processes, and
+  # the first of those lines.
+  getter reviewing : Bool
+  getter event_offset : Int32
+  @event_page : Int32
   # The processes the person is asked about ending, as they were then.
   getter doomed : Array(ProcessRow)
   # What came of it, until the next key.
@@ -172,6 +181,9 @@ pub class State
     @theme = 0
     @cursor = 0
     @offset = 0
+    @reviewing = false
+    @event_offset = 0
+    @event_page = 1
     @doomed = [] of ProcessRow
     @notice = ""
     @confirmed = [] of ProcessRow
@@ -263,6 +275,17 @@ pub class State
   def table_at(place : Place) : Nil
     @place = place
     scroll
+  end
+
+  # What started and ended up to the sample on the screen, the last first.
+  # The view tells how many lines it has for them.
+  def events(page : Int32) : Array(Event)
+    list = @past.events(behind)
+    @event_page = page
+    last = list.size - page
+    @event_offset = last if @event_offset > last
+    @event_offset = 0 if @event_offset < 0
+    list
   end
 
   # The line the cursor is on.
@@ -498,7 +521,12 @@ pub class State
       return true
     end
     if key.is_mouse?
-      point(key) unless @helping
+      if @reviewing
+        review(-3) if key.is_wheel_up?
+        review(3) if key.is_wheel_down?
+      elsif !@helping
+        point(key)
+      end
       return true
     end
     @notice = ""
@@ -506,12 +534,36 @@ pub class State
       @helping = false
     elsif @editing
       edit(key)
+    elsif @reviewing && key.kind != KeyKind::Char && key.kind != KeyKind::Space
+      turn(key)
+    elsif @reviewing && key.kind == KeyKind::Char && !EVENT_KEYS.includes?(key.text)
+      # Nothing to do it to.
     elsif key.kind == KeyKind::Char
       return command(key.text)
     else
       move(key)
     end
     true
+  end
+
+  # A key while what started and ended is shown.
+  private def turn(key : KeyEvent) : Nil
+    case key.kind
+    when KeyKind::Up       then review(-1)
+    when KeyKind::Down     then review(1)
+    when KeyKind::PageUp   then review(-@event_page)
+    when KeyKind::PageDown then review(@event_page)
+    when KeyKind::Home     then @event_offset = 0
+    when KeyKind::Escape   then @reviewing = false
+    end
+    nil
+  end
+
+  # Too far is put right when the lines are counted.
+  private def review(steps : Int32) : Nil
+    @event_offset += steps
+    @event_offset = 0 if @event_offset < 0
+    nil
   end
 
   private def command(text : String) : Bool
@@ -535,6 +587,9 @@ pub class State
     when "e"      then group_by(Grouping::Tree)
     when "f", "/" then @editing = true
     when "x"      then ask
+    when "a"
+      @reviewing = !@reviewing
+      @event_offset = 0
     when "T"      then dress
     when "1"      then toggle(Part::Cpu)
     when "2"      then toggle(Part::Memory)

@@ -54,8 +54,8 @@ class Log
   getter started : UInt64
   getter parent : UInt64
   getter name : String
+  getter first : Int32
   getter last : Int32
-  @first : Int32
   @entries : Array(Entry)
 
   def initialize(row : ProcessRow, at : Int32)
@@ -122,6 +122,20 @@ class Log
 end
 
 NOBODY = [] of ProcessRow
+
+# A process that started or *ended*. *time* is when: of an end, the first
+# sample without it. *parent* is what started it, "" if that is not known.
+pub struct Event
+  getter ended : Bool
+  getter time : UInt64
+  getter pid : UInt64
+  getter name : String
+  getter started : UInt64
+  getter parent : String
+
+  def initialize(@ended : Bool, @time : UInt64, @pid : UInt64, @name : String, @started : UInt64, @parent : String)
+  end
+end
 
 pub class Past
   @limit : Int32
@@ -223,6 +237,32 @@ pub class Past
     list = Hash(String, UInt64).new
     @logs.each { |log| list[log.name] = (list[log.name]? || 0_u64) + log.first_memory if log.there?(oldest) }
     list
+  end
+
+  # What started and ended after the oldest sample and up to the one *back*
+  # before the last, the last first. A process that came and went between two
+  # samples was never seen.
+  def events(back : Int32) : Array(Event)
+    oldest = @count - @samples.size
+    now = @count - 1 - back
+    list = [] of Event
+    @logs.each do |log|
+      next if log.first > now
+      parent = ""
+      starts = log.first > oldest
+      ends = log.last < now
+      parent = parent_of(log) if starts || ends
+      list << Event.new(false, log.started, log.pid, log.name, log.started, parent) if starts
+      list << Event.new(true, @samples[log.last + 1 - oldest].time, log.pid, log.name, log.started, parent) if ends
+    end
+    list.sort_in_place { |a, b| a.time == b.time ? a.pid <=> b.pid : b.time <=> a.time }
+    list
+  end
+
+  # A parent is older than its child; a younger one got its pid later.
+  private def parent_of(child : Log) : String
+    found = @logs.find { |log| log.pid == child.parent && log.started < child.started }
+    found.is_a?(Log) ? found.name : ""
   end
 
   # The load of process *row*, or of all *programs* of its name, in the

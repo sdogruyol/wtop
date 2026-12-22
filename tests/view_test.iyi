@@ -59,8 +59,10 @@ SIZES = [{50, 14}, {83, 20}, {84, 14}, {84, 24}, {100, 30}, {137, 41}, {240, 70}
 # Every size with every way of looking, each line as wide as the terminal.
 def holds(cores : Int32, disks : Int32, gpus : Int32) : Nil
   taken = machine(cores, disks, gpus)
-  ["", "g", "e", "\r", "g\r", "x", "gx", "fname", "f微信", "f:", "f微信\r\r", "f", "?", " ", "ne\e[F", "d", "w", "1", "2\r", "3 ", "25", "134", "235", "2345", "12345\r", "fC:\\no\r", "fC:\\no"].each do |keys|
+  ["", "g", "e", "\r", "g\r", "x", "gx", "fname", "f微信", "f:", "f微信\r\r", "f", "?", " ", "ne\e[F", "d", "w", "a", "a1", "a ", "1", "2\r", "3 ", "25", "134", "235", "2345", "12345\r", "fC:\\no\r", "fC:\\no"].each do |keys|
     state = State.new(taken, "A processor with quite a long name indeed @ 3.00GHz")
+    # Everything in it started a moment ago.
+    state.update(taken.with([] of ProcessRow))
     state.update(taken)
     KeyEvent.parse_all(keys).each { |key| state.press(key) }
     state.connect(BUSY) if state.unconnected?

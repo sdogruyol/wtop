@@ -4,7 +4,7 @@ import itui/src/tui::{Ansi, KeyEvent}
 import wtop/counters::{GpuInfo}
 import wtop/monitor::{Grouping, Heading, Place, State, SortKey}
 import wtop/sampling::{DiskRow, NetworkRow, Snapshot, ProcessRow}
-import wtop/view::{battery_text, frame, rate_text, size_text, uptime_text}
+import wtop/view::{battery_text, frame, rate_text, size_text, span_text, uptime_text}
 import wtop/services::{Service}
 import wtop/sockets::{Socket}
 import wtop/winapi::{Battery, MemoryInfo, ProcessDetails}
@@ -509,4 +509,44 @@ test "w puts first who uses the network most, and last who is not known to" do
   assert_eq [8192.0, 0.0, -1.0], s.lines.map { |line| line.row.traffic }
   # On a Windows that does not count there is no column.
   assert !Ansi.strip(frame(state, 120, 40).join("\n")).includes?("Net")
+end
+
+test "a lists what started and ended" do
+  s = state([row(10, "shell.exe", 0.0, 1), row(20, "old.exe", 0.0, 1)])
+  type(s, "a")
+  assert Ansi.strip(frame(s, 120, 40).join("\n")).includes?("nothing started or ended yet")
+  s.update(snapshot([row(10, "shell.exe", 0.0, 1), ProcessRow.new(30_u64, "job.exe", 1, 0.0, 1_u64, SECOND, parent: 10_u64)], at: 2))
+  s.update(snapshot([row(10, "shell.exe", 0.0, 1)], at: 6))
+  text = Ansi.strip(frame(s, 120, 40).join("\n"))
+  assert text.includes?("1 started, 2 ended")
+  assert text.includes?("0 s ago  ended    job.exe (30)  after 5 s  by shell.exe")
+  assert text.includes?("5 s ago  started  job.exe (30)  by shell.exe")
+  # Keys about the table do nothing, those about time do.
+  type(s, "xmf")
+  assert s.doomed.empty? && !s.editing && s.sort == SortKey::Cpu
+  type(s, "[")
+  assert Ansi.strip(frame(s, 120, 40).join("\n")).includes?("1 started, 1 ended")
+  type(s, "\e")
+  assert !s.reviewing && s.paused
+end
+
+test "the list of what started and ended scrolls, and stops at its ends" do
+  s = state([] of ProcessRow)
+  rows = [] of ProcessRow
+  50.times { |i| rows << row(i * 4 + 4, "p#{i}.exe", 0.0, 1) }
+  s.update(snapshot(rows, at: 1))
+  type(s, "a")
+  frame(s, 120, 40)
+  type(s, "\e[A\e[B\e[B")
+  frame(s, 120, 40)
+  assert_eq 2, s.event_offset
+  20.times { type(s, "\e[6~") }
+  text = Ansi.strip(frame(s, 120, 40).join("\n"))
+  assert text.includes?("p49.exe") && !text.includes?("p0.exe")
+  type(s, "\e[H")
+  assert_eq 0, s.event_offset
+end
+
+test "a span of time reads in the unit that fits" do
+  assert_eq ["0 s", "119 s", "2 min", "2 h"], [0, 119, 120, 7200].map { |seconds| span_text(5_u64, 5_u64 + seconds.to_u64 * SECOND) }
 end

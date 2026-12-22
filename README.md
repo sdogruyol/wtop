@@ -46,6 +46,7 @@ Delete `%LOCALAPPDATA%\Programs\wtop` and `%APPDATA%\wtop`, and take the first o
 - 🎮 **Every GPU.** AMD, Intel and NVIDIA, integrated or on a card, one or several.
 - 📦 **One line per program.** 26 `svchost.exe` become one, with their sum.
 - 🌳 **The process tree,** and the details of any process: path, command line, user, connections.
+- ⚡ **Catch what comes and goes.** A list of what started and ended, when, and by whom.
 - 🎯 **Act on it.** End a process or a whole program, or change its priority.
 - 🎨 **Six themes,** and the mouse works too.
 
@@ -71,6 +72,13 @@ program, a DLL or a folder too, and needs no administrator rights. `x` ends the 
 
 <img src="docs/shots/file.png" width="820" alt="The table filtered by the path of orders.db, with the three processes that use it">
 
+### What just flashed by?
+
+A window opens and is gone, or something keeps starting over. Press `a` for what started and ended, how
+long it ran and what started it.
+
+<img src="docs/shots/events.png" width="820" alt="The list of what started and ended: print-agent.exe starts every 15 seconds and ends after 3">
+
 ### Themes
 
 `T` goes to the next one, and wtop remembers it.
@@ -91,6 +99,7 @@ Press `?` in wtop to see them all. These are enough to start:
 | `g` / `e` | group by program / show as a tree |
 | `b` | go back to the busiest moment |
 | `w` | sort by who uses the network most |
+| `a` | what started and ended |
 | `x` | end the process, after asking |
 | `q` | quit |
 
@@ -113,6 +122,7 @@ Press `?` in wtop to see them all. These are enough to start:
 | **Travel in time** | |
 | `Space` | hold the picture still |
 | `[` `]` | go back and forward |
+| `a` | what started and ended, instead of the table; `a` or `Esc` goes back |
 | `b` | the busiest moment: of memory or the GPU when sorted by it, of the CPU otherwise |
 | **Act** | |
 | `x` or `Delete` | end the process, or all of the program, after asking; unsaved work is lost |
@@ -147,6 +157,7 @@ Two readings depend on your hardware:
 - Net is what a process receives and sends through its sockets, to other programs on the same machine
   too. Windows counts it from Windows 11 24H2 on; before that there is no such column. A `?` is a process
   Windows tells only administrators about.
+- What starts and ends between two samples is never seen. `-` makes the samples closer.
 - A GPU's load is that of its busiest engine.
 - A process's GPU memory is what it has there now, which may be less than what Task Manager shows: its
   numbers can add up to more than the GPU has in use.

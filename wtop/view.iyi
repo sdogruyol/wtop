@@ -10,6 +10,7 @@ import std/text
 import wtop/counters::{GpuInfo}
 import wtop/drawing::*
 import wtop/monitor::{Grouping, Heading, Line, Part, Place, State, SortKey}
+import wtop/past::{Event}
 import wtop/sampling::{DiskRow, ProcessRow, Snapshot}
 import wtop/themes::{THEMES}
 import wtop/width::{cut, fit, plain, right, width_of}
@@ -42,6 +43,7 @@ KEYS = [
   {"x  Delete", "end it, after asking"},
   {"<  >", "lower or raise its priority"},
   {"Space", "hold the picture still"},
+  {"a", "what started and ended"},
   {"[  ]", "go back and forward in time"},
   {"b", "go back to the busiest moment"},
   {"+ -", "sample less or more often"},
@@ -386,6 +388,7 @@ end
 # The table, under the details when they are open. *left* and *top* are
 # where the panel starts on the screen.
 def processes(state : State, width : Int32, height : Int32, left : Int32, top : Int32) : Array(String)
+  return event_panel(state, width, height) if state.reviewing
   subject = state.subject
   if subject.is_a?(ProcessRow) && height >= DETAILS_HEIGHT + LEAST_TABLE
     tall = DETAILS_HEIGHT
@@ -431,6 +434,41 @@ def process_panel(state : State, width : Int32, height : Int32, left : Int32, to
   # Said by the processor's panel otherwise.
   note = "#{state.seconds_ago} s ago ─ #{note}" if state.paused && !state.shows?(Part::Cpu)
   panel(table_title(state), note, lines, width, height, Palette.processes)
+end
+
+# What started and ended, the last on top.
+def event_panel(state : State, width : Int32, height : Int32) : Array(String)
+  inner = width - 2
+  events = state.events(height - 2)
+  now = state.snapshot.time
+  started = events.select { |event| !event.ended }.size
+  lines = [] of String
+  index = state.event_offset
+  while index < events.size && lines.size < height - 2
+    lines << event_line(events[index], now, inner)
+    index += 1
+  end
+  lines << " " + paint("nothing started or ended yet", Palette.dim) if events.empty?
+  note = "#{started} started, #{events.size - started} ended"
+  note = "#{state.seconds_ago} s ago ─ #{note}" if state.paused && !state.shows?(Part::Cpu)
+  panel("started and ended", note, lines, width, height, Palette.processes)
+end
+
+# "   12 s ago  started  cmd.exe (4711)  by explorer.exe"
+def event_line(event : Event, now : UInt64, width : Int32) : String
+  line = paint(right(span_text(event.time, now) + " ago", 11), Palette.dim) + "  " +
+         (event.ended ? paint("ended  ", Palette.warning) : paint("started", Palette.text, true)) +
+         "  #{plain(event.name)} " + paint("(#{event.pid})", Palette.dim)
+  line += paint("  after #{span_text(event.started, event.time)}", Palette.dim) if event.ended
+  line += paint("  by #{plain(event.parent)}", Palette.dim) unless event.parent.empty?
+  fit(line, width)
+end
+
+# "8 s", "3 min" or "2 h" from one time to another.
+pub def span_text(from : UInt64, to : UInt64) : String
+  seconds = to > from ? (to - from) // 10_000_000_u64 : 0_u64
+  return "#{seconds} s" if seconds < 120_u64
+  seconds < 7200_u64 ? "#{seconds // 60_u64} min" : "#{seconds // 3600_u64} h"
 end
 
 def table_title(state : State) : String
@@ -594,6 +632,8 @@ end
 def keys_line(state : State, width : Int32) : String
   bindings = if state.editing
                [{"enter", state.file.empty? ? "keep" : "who uses it"}, {"esc", "clear"}]
+             elsif state.reviewing
+               [{"a", "back to the processes"}, {"↑↓", "scroll"}, {"[ ]", "back, forward in time"}, {"q", "quit"}]
              elsif state.paused
                [{"[ ]", "back, forward"}, {"space", "return to now"}, {"↑↓", "select"}, {"enter", "details"}, {"q", "quit"}]
              else
@@ -601,6 +641,7 @@ def keys_line(state : State, width : Int32) : String
                  {"q", "quit"}, {"?", "keys"}, {"↑↓", "select"}, {"←→", "sort"},
                  {"enter", "details"}, {"f", "filter"}, {"g", "programs"}, {"e", "tree"},
                  {"x", "end"}, {"[", "back in time"}, {"b", "busiest"},
+                 {"a", "started, ended"},
                ]
              end
   while !bindings.empty?
