@@ -4,6 +4,7 @@ import itui/src/tui::{Ansi, KeyEvent}
 import wtop/counters::{GpuInfo}
 import wtop/monitor::{State}
 import wtop/sampling::{DiskRow, NetworkRow, ProcessRow, Snapshot}
+import wtop/services::{Service}
 import wtop/sockets::{Socket}
 import wtop/view::{frame, short_name}
 import wtop/width::{width_of}
@@ -46,6 +47,13 @@ BUSY = begin
   list
 end
 
+# A service in each of the first processes, and several in one.
+RUNNING = begin
+  list = [] of Service
+  40.times { |i| list << Service.new((i % 20 + 1).to_u64 * 4_u64, "a_service_#{i}", i % 4 == 0 ? "微信服务 with a long title" : "A service with quite a long title") }
+  list
+end
+
 SIZES = [{50, 14}, {83, 20}, {84, 14}, {84, 24}, {100, 30}, {137, 41}, {240, 70}, {40, 10}, {10, 3}]
 
 # Every size with every way of looking, each line as wide as the terminal.
@@ -56,6 +64,7 @@ def holds(cores : Int32, disks : Int32, gpus : Int32) : Nil
     state.update(taken)
     KeyEvent.parse_all(keys).each { |key| state.press(key) }
     state.connect(BUSY) if state.unconnected?
+    state.serve(RUNNING)
     SIZES.each do |size|
       lines = frame(state, size[0], size[1])
       assert_eq size[1], lines.size, "#{size} after #{keys.inspect}"

@@ -1,0 +1,68 @@
+# The services that run, and the processes they run in. Windows puts most of
+# them in processes that are all called svchost.exe.
+
+@[Unsafe("reads the list of services through advapi32")]
+module wtop/services
+
+import std/int
+import wtop/wide::{narrow_until_zero}
+
+@[Link("advapi32")]
+lib ::LibWtopServices
+  fun OpenSCManagerW(machine : UInt16*, database : UInt16*, access : UInt32) : Void*
+  fun EnumServicesStatusExW(manager : Void*, level : Int32, type : UInt32, state : UInt32, list : Void*, size : UInt32,
+                            needed : UInt32*, count : UInt32*, resume : UInt32*, group : UInt16*) : Int32
+  fun CloseServiceHandle(handle : Void*) : Int32
+end
+
+# *name* is what Windows calls it, *title* what people do.
+pub struct Service
+  getter pid : UInt64
+  getter name : String
+  getter title : String
+
+  def initialize(@pid : UInt64, @name : String, @title : String)
+  end
+end
+
+ENUMERATE      =    4_u32 # SC_MANAGER_ENUMERATE_SERVICE
+WIN32_SERVICES = 0x30_u32
+ACTIVE         =    1_u32
+# ENUM_SERVICE_STATUS_PROCESSW: the two names, the status with the pid.
+SERVICE_SIZE = 56
+SERVICE_PID  = 44
+
+pub def services : Array(Service)
+  list = [] of Service
+  none = Pointer(UInt16).new(0_u64)
+  manager = LibWtopServices.OpenSCManagerW(none, none, ENUMERATE)
+  return list if manager.address == 0_u64
+  defer LibWtopServices.CloseServiceHandle(manager)
+  size = 1_u32 << 17
+  # More may start between two calls.
+  4.times do
+    buffer = Pointer(UInt8).malloc(size.to_u64)
+    needed = 0_u32
+    count = 0_u32
+    resume = 0_u32
+    done = LibWtopServices.EnumServicesStatusExW(manager, 0, WIN32_SERVICES, ACTIVE, buffer.as(Void*), size,
+      pointerof(needed), pointerof(count), pointerof(resume), none)
+    if done == 0
+      return list if needed == 0_u32
+      size += needed + 4096_u32
+      next
+    end
+    count.to_i32.times do |i|
+      entry = buffer + i * SERVICE_SIZE
+      names = entry.as(Pointer(UInt64))
+      pid = (entry + SERVICE_PID).as(Pointer(UInt32)).value.to_u64
+      list << Service.new(pid, text(names[0]), text(names[1])) if pid != 0_u64
+    end
+    return list
+  end
+  list
+end
+
+def text(address : UInt64) : String
+  address == 0_u64 ? "" : narrow_until_zero(Pointer(UInt16).new(address), 512)
+end

@@ -39,6 +39,7 @@ Delete `%LOCALAPPDATA%\Programs\wtop` and `%APPDATA%\wtop`, and take the first o
 
 - ⏪ **Go back in time.** The last 300 samples are kept, processes and all.
 - 🔌 **Find who has a port open.** Type `:3000` and there it is.
+- 🏷️ **Know your `svchost.exe`.** Each is shown with the services it runs, and found by them.
 - 🎮 **Every GPU.** AMD, Intel and NVIDIA, integrated or on a card, one or several.
 - 📦 **One line per program.** 26 `svchost.exe` become one, with their sum.
 - 🌳 **The process tree,** and the details of any process: path, command line, user, connections.
@@ -76,7 +77,7 @@ Press `?` in wtop to see them all. These are enough to start:
 |---|---|
 | `↑` `↓` | choose a process |
 | `Enter` | its details |
-| `f` | filter by name, pid or `:port` |
+| `f` | filter by name, service, pid or `:port` |
 | `g` / `e` | group by program / show as a tree |
 | `b` | go back to the busiest moment |
 | `x` | end the process, after asking |
@@ -93,8 +94,8 @@ Press `?` in wtop to see them all. These are enough to start:
 | `c` `m` `i` `u` `p` `n` `t` | sort by CPU, memory, I/O, GPU, pid, name, threads |
 | `r` | reverse the order |
 | **Look closer** | |
-| `Enter` | details: path, command line, user, parent, ports, connections, GPU memory, CPU graph |
-| `f` or `/` | filter by name, by pid, or by open port as `:8080`; `Enter` keeps it, `Esc` clears it |
+| `Enter` | details: path, command line, services, user, parent, ports, connections, GPU memory, CPU graph |
+| `f` or `/` | filter by name, service or pid, or by open port as `:8080`; `Enter` keeps it, `Esc` clears it |
 | `g` | one line for each program |
 | `e` | the processes as a tree |
 | **Travel in time** | |
@@ -179,7 +180,7 @@ iyi test
 | `wtop/themes.iyi` | the colours |
 | `wtop/settings.iyi` | what is kept between runs |
 | `wtop/heap.iyi` | when garbage is collected |
-| `wtop/winapi.iyi`, `devices.iyi`, `counters.iyi`, `adapters.iyi`, `coretemp.iyi`, `sockets.iyi`, `wide.iyi` | the Windows calls, and the only `@[Unsafe]` modules |
+| `wtop/winapi.iyi`, `devices.iyi`, `counters.iyi`, `adapters.iyi`, `coretemp.iyi`, `sockets.iyi`, `services.iyi`, `wide.iyi` | the Windows calls, and the only `@[Unsafe]` modules |
 
 </details>
 

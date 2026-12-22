@@ -5,6 +5,7 @@ import wtop/counters::{GpuInfo}
 import wtop/monitor::{Grouping, Heading, Place, State, SortKey}
 import wtop/sampling::{DiskRow, NetworkRow, Snapshot, ProcessRow}
 import wtop/view::{frame, rate_text, size_text, uptime_text}
+import wtop/services::{Service}
 import wtop/sockets::{Socket}
 import wtop/winapi::{MemoryInfo, ProcessDetails}
 
@@ -384,4 +385,23 @@ test "sizes, rates and uptime read as people write them" do
   assert_eq ["0", "12B", "1.0K", "998K", "1.0M", "340M"], [0.4, 12.0, 1000.0, 998.0 * 1024.0, 1023.9 * 1024.0, 340.0 * 1048576.0].map { |rate| rate_text(rate) }
   assert_eq "1d 01:01:01", uptime_text(90061_u64)
   assert_eq "00:00:59", uptime_text(59_u64)
+end
+test "a service is found by its name and its title, and shown beside its process" do
+  s = state([row(10, "svchost.exe", 0.0, 1), row(20, "svchost.exe", 0.0, 1), row(30, "other.exe", 0.0, 1)])
+  assert s.unserved?
+  s.serve([Service.new(10_u64, "Audiosrv", "Windows Audio"), Service.new(20_u64, "Dhcp", "DHCP Client")])
+  assert !s.unserved?
+  type(s, "faudios")
+  assert_eq [10_u64], pids(s)
+  type(s, "\e")
+  type(s, "fdhcp cl\r")
+  assert_eq [20_u64], pids(s)
+  type(s, "\r")
+  text = Ansi.strip(frame(s, 130, 40).join("\n"))
+  assert text.includes?("svchost.exe  DHCP Client")
+  assert text.includes?("services DHCP Client (Dhcp)")
+  s.update(snapshot(sample_rows, at: 9))
+  assert !s.unserved?
+  s.update(snapshot(sample_rows, at: 10))
+  assert s.unserved?
 end

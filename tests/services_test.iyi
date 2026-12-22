@@ -1,0 +1,10 @@
+module tests/services_test
+
+import std/int
+import wtop/services::{services}
+
+test "services have a process, a name and a title" do
+  list = services
+  assert list.size > 5
+  assert list.all? { |service| service.pid > 0_u64 && !service.name.empty? && !service.title.empty? }
+end

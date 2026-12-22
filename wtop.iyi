@@ -12,6 +12,7 @@ import wtop/sockets::{sockets}
 import wtop/winapi::{NativeError, EndError, end_process, process_details, shift_priority}
 import wtop/heap::{mark_alone, tidy}
 import wtop/monitor::{State}
+import wtop/services::{services}
 import wtop/settings::{load_settings, save_settings}
 import wtop/view::{frame}
 import itui/src/tui::{KeyEvent, Terminal}
@@ -99,11 +100,13 @@ def shift_chosen(state : State) : Nil
 end
 
 # Asks Windows about the process whose details are open, once, and about the
-# sockets once a sample while they are shown.
+# sockets once a sample while they are shown; about the services now and
+# then.
 def describe(state : State) : Nil
   row = state.undescribed
   state.describe(row, process_details(row.pid, row.started)) if row.is_a?(ProcessRow)
   state.connect(sockets) if state.unconnected?
+  state.serve(services) if state.unserved?
   nil
 end
 
@@ -112,6 +115,7 @@ def once(columns : Int32, rows : Int32) : Nil
   state = start(sampler)
   sleep 500
   refresh(sampler, state)
+  describe(state)
   frame(state, columns, rows).each { |line| puts line }
 end
 

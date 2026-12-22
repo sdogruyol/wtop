@@ -6,6 +6,7 @@ import std/text
 import std/traits
 import wtop/past::{Past}
 import wtop/sampling::{Snapshot, ProcessRow}
+import wtop/services::{Service}
 import wtop/sockets::{Socket}
 import wtop/themes::{THEMES}
 import wtop/winapi::{ProcessDetails}
@@ -36,6 +37,11 @@ GROUPINGS   = [Grouping::Flat, Grouping::Program, Grouping::Tree]
 GROUP_NAMES = ["flat", "program", "tree"]
 
 INTERVALS = [250, 500, 1000, 2000, 5000]
+
+# How long the services are taken to stay the same, in 100 ns units.
+SERVICES_LAST = 100_000_000_u64
+
+NO_SERVICES = [] of Service
 
 # The samples whose processes are kept, which is how far back one can go,
 # and the longer run of samples the graphs are drawn from.
@@ -124,6 +130,9 @@ pub class State
   # Each process's sockets, and the sample they were asked for with.
   @sockets : Hash(UInt64, Array(Socket))
   @sockets_at : UInt64?
+  # The services of each process, and when they were asked for.
+  @services : Hash(UInt64, Array(Service))
+  @services_at : UInt64?
 
   def initialize(snapshot : Snapshot, @cpu_name : String)
     @lines = [] of Line
@@ -151,6 +160,8 @@ pub class State
     @details = ProcessDetails.new("", "", "")
     @sockets = Hash(UInt64, Array(Socket)).new
     @sockets_at = nil
+    @services = Hash(UInt64, Array(Service)).new
+    @services_at = nil
     arrange
   end
 
@@ -307,6 +318,38 @@ pub class State
   private def at_port?(row : ProcessRow) : Bool
     wanted = @filter[1, @filter.bytesize - 1].strip
     sockets_of(row).any? { |socket| socket.open? && (wanted.empty? || socket.port.to_s == wanted) }
+  end
+
+  # Whether the services are to be asked for: they change seldom.
+  def unserved? : Bool
+    at = @services_at
+    at.nil? || @past.last.time - at >= SERVICES_LAST
+  end
+
+  def serve(list : Array(Service)) : Nil
+    @services_at = @past.last.time
+    @services = Hash(UInt64, Array(Service)).new
+    list.each do |service|
+      mine = @services[service.pid]?
+      if mine.is_a?(Array(Service))
+        mine << service
+      else
+        @services[service.pid] = [service]
+      end
+    end
+    arrange unless @filter.empty?
+    nil
+  end
+
+  # What runs in a line's processes.
+  def services(line : Line) : Array(Service)
+    list = [] of Service
+    line.members.each { |row| services_of(row).each { |service| list << service } }
+    list
+  end
+
+  private def services_of(row : ProcessRow) : Array(Service)
+    @services[row.pid]? || NO_SERVICES
   end
 
   # The name of process *pid* in the sample on the screen, or "".
@@ -612,15 +655,11 @@ pub class State
   end
 
   private def arrange : Nil
-    wanted = @filter.downcase
-    rows = snapshot.processes
-    if !wanted.empty?
-      rows = by_port? ? rows.select { |row| at_port?(row) } : rows.select { |row| row.name.downcase.includes?(wanted) || row.pid.to_s.starts_with?(wanted) }
-    end
+    rows = filtered(snapshot.processes)
     lines = [] of Line
     if @grouping == Grouping::Program
       lines = programs(rows)
-    elsif @grouping == Grouping::Tree && wanted.empty?
+    elsif @grouping == Grouping::Tree && @filter.empty?
       lines = tree(rows)
     else
       rows.each { |row| lines << Line.new(row, [row]) }
@@ -628,6 +667,16 @@ pub class State
     end
     @lines = lines
     settle
+  end
+
+  private def filtered(rows : Array(ProcessRow)) : Array(ProcessRow)
+    wanted = @filter.downcase
+    return rows if wanted.empty?
+    return rows.select { |row| at_port?(row) } if by_port?
+    rows.select do |row|
+      row.name.downcase.includes?(wanted) || row.pid.to_s.starts_with?(wanted) ||
+        services_of(row).any? { |service| service.name.downcase.includes?(wanted) || service.title.downcase.includes?(wanted) }
+    end
   end
 
   private def programs(rows : Array(ProcessRow)) : Array(Line)

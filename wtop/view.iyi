@@ -5,6 +5,7 @@ module wtop/view
 import std/int
 import std/float
 import std/format::{sprintf}
+import std/indexable
 import std/text
 import wtop/counters::{GpuInfo}
 import wtop/drawing::*
@@ -35,7 +36,7 @@ KEYS = [
   {"r", "reverse the order"},
   {"g", "one line for each program"},
   {"e", "processes as a tree"},
-  {"f  /", "filter by name, pid or port, as :8080"},
+  {"f  /", "by name, service, pid or :port"},
   {"Enter", "details of the process"},
   {"x  Delete", "end it, after asking"},
   {"<  >", "lower or raise its priority"},
@@ -441,6 +442,12 @@ def name_cell(state : State, line : Line, width : Int32) : String
     open = state.ports(line, true) + state.ports(line, false).reject { |port| state.ports(line, true).includes?(port) }
     count += "  " + cut(open.map { |port| ":#{port}" }.join(" "), width - branch.size - width_of(name) - count.size - 2)
   end
+  # What a process with a name like svchost.exe is there for.
+  room = width - branch.size - width_of(name) - 2
+  if count.empty? && room >= 6
+    titles = state.services(line).map { |service| service.title }
+    count = "  " + cut(plain(titles.join(", ")), room) unless titles.empty?
+  end
   fit(paint(branch, Palette.empty) + name + paint(count, Palette.dim), width)
 end
 
@@ -470,6 +477,8 @@ def details_panel(state : State, row : ProcessRow, width : Int32, height : Int32
   line = Line.new(row, [row])
   current = state.current
   line = current if current.is_a?(Line)
+  running = state.services(line).map { |service| "#{service.title} (#{service.name})" }
+  lines.insert(2, fact("services", running.join(", "), inner)) unless running.empty?
   if height > DETAILS_HEIGHT
     lines << fact("ports", ports_text(state, line), inner, "none open")
     lines << fact("talks to", peers_text(state, line), inner, "nobody")
