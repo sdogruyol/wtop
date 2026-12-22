@@ -136,10 +136,15 @@ def watch(sampler : Sampler, state : State) : Nil
 
     due = now_ms + 300
     running = true
+    # Whether something happened since the last frame.
+    stale = true
     while running
-      rows, columns = size
-      describe(state)
-      screen.draw(frame(state, columns, rows))
+      if stale
+        rows, columns = size
+        describe(state)
+        screen.draw(frame(state, columns, rows))
+        stale = false
+      end
       wait = due - now_ms
       wait = 0_i64 if wait < 0_i64
       wait = RESIZE_CHECK.to_i64 if wait > RESIZE_CHECK.to_i64
@@ -149,6 +154,7 @@ def watch(sampler : Sampler, state : State) : Nil
           # Soon enough to see it gone, whatever the interval.
           due = now_ms + 250 if end_confirmed(state)
           shift_chosen(state)
+          stale = true
           more.send(true)
         else
           running = false
@@ -157,12 +163,14 @@ def watch(sampler : Sampler, state : State) : Nil
       end
       if now_ms >= due
         refresh(sampler, state)
+        stale = true
         due = now_ms + state.interval
       end
       current = Terminal.size
       if current != size
         size = current
         screen.reset
+        stale = true
       end
     end
     more.close
