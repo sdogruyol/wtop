@@ -7,6 +7,7 @@ import std/int
 import wtop/wide::{narrow_until_zero, wide}
 
 lib ::LibWtopDisk
+  fun GetTickCount64 : UInt64
   fun GetLogicalDrives : UInt32
   fun GetDriveTypeW(root : UInt16*) : UInt32
   fun GetDiskFreeSpaceExW(root : UInt16*, available : UInt64*, total : UInt64*, free : UInt64*) : Int32
@@ -19,7 +20,7 @@ end
 
 @[Link("iphlpapi")]
 lib ::LibWtopNetwork
-  fun GetIfTable2(table : Void**) : UInt32
+  fun GetIfTable2Ex(level : UInt32, table : Void**) : UInt32
   fun GetIfEntry2(row : Void*) : UInt32
   fun GetTickCount64 : UInt64
   fun FreeMibTable(table : Void*) : Void
@@ -66,46 +67,86 @@ ROW_STATUS   = 1156
 ROW_RECEIVED = 1208
 ROW_SENT     = 1280
 
-# How long a new adapter may go unseen, in milliseconds.
+# MibIfTableNormalWithoutStatistics, which takes a quarter of the time.
+NO_STATISTICS = 2_u32
+
+# How long a new drive or adapter may go unseen, and the room on a drive may
+# be the one it was, in milliseconds.
 LOOK_AGAIN = 5000_u64
 
-pub def disks : Array(DiskTotals)
-  list = [] of DiskTotals
-  mask = LibWtopDisk.GetLogicalDrives
-  26.times do |i|
-    next if (mask >> i) & 1_u32 == 0_u32
-    letter = String.new([(65 + i).to_u8])
-    root = wide(letter + ":\\")
-    next if LibWtopDisk.GetDriveTypeW(root) != DRIVE_FIXED
-    available = 0_u64
-    total = 0_u64
-    free = 0_u64
-    # A locked BitLocker drive is there and has no size.
-    next if LibWtopDisk.GetDiskFreeSpaceExW(root, pointerof(available), pointerof(total), pointerof(free)) == 0
-    counts = performance(letter)
-    list << DiskTotals.new(letter, total, free, counts[0], counts[1], counts[2], counts[3])
+# A drive that was found, and the name it is asked by.
+struct Drive
+  getter letter : String
+  getter device : Pointer(UInt16)
+  getter total : UInt64
+  getter free : UInt64
+
+  def initialize(@letter : String, @device : Pointer(UInt16), @total : UInt64, @free : UInt64)
   end
-  list
 end
 
-# Bytes read and written, the time idle and the time of asking. Opened with
-# no access at all, which is enough to ask and needs no administrator.
-def performance(letter : String) : {UInt64, UInt64, UInt64, UInt64}
-  handle = LibWtopDisk.CreateFileW(wide("\\\\.\\" + letter + ":"), 0, SHARE_ALL, Pointer(Void).new(0_u64),
-    OPEN_EXISTING, 0, Pointer(Void).new(0_u64))
-  return {0_u64, 0_u64, 0_u64, 0_u64} if handle.address == INVALID_HANDLE
-  defer LibWtopDisk.CloseHandle(handle)
-  answer = Pointer(UInt64).malloc(11_u64)
-  returned = 0
-  done = LibWtopDisk.DeviceIoControl(handle, IOCTL_DISK_PERFORMANCE, Pointer(Void).new(0_u64), 0,
-    answer.as(Void*), 88, pointerof(returned), Pointer(Void).new(0_u64))
-  return {0_u64, 0_u64, 0_u64, 0_u64} if done == 0
-  {answer[0], answer[1], answer[4], answer[7]}
+# The fixed drives. How much room there is on one takes longer to ask than
+# all the rest, and is looked up now and then.
+pub class Drives
+  @drives : Array(Drive)
+  @answer : Pointer(UInt64)
+  # When they were looked up, in milliseconds since boot.
+  @looked : UInt64?
+
+  def initialize
+    @drives = [] of Drive
+    @answer = Pointer(UInt64).malloc(11_u64)
+    @looked = nil
+  end
+
+  def read : Array(DiskTotals)
+    now = LibWtopDisk.GetTickCount64
+    looked = @looked
+    if looked.nil? || now - looked >= LOOK_AGAIN
+      @drives = fixed
+      @looked = now
+    end
+    @drives.map do |drive|
+      counts = performance(drive.device)
+      DiskTotals.new(drive.letter, drive.total, drive.free, counts[0], counts[1], counts[2], counts[3])
+    end
+  end
+
+  private def fixed : Array(Drive)
+    list = [] of Drive
+    mask = LibWtopDisk.GetLogicalDrives
+    26.times do |i|
+      next if (mask >> i) & 1_u32 == 0_u32
+      letter = String.new([(65 + i).to_u8])
+      root = wide(letter + ":\\")
+      next if LibWtopDisk.GetDriveTypeW(root) != DRIVE_FIXED
+      available = 0_u64
+      total = 0_u64
+      free = 0_u64
+      # A locked BitLocker drive is there and has no size.
+      next if LibWtopDisk.GetDiskFreeSpaceExW(root, pointerof(available), pointerof(total), pointerof(free)) == 0
+      list << Drive.new(letter, wide("\\\\.\\" + letter + ":"), total, free)
+    end
+    list
+  end
+
+  # Bytes read and written, the time idle and the time of asking. Opened with
+  # no access at all, which is enough to ask and needs no administrator, and
+  # closed again: a drive that is held open cannot be taken out.
+  private def performance(device : Pointer(UInt16)) : {UInt64, UInt64, UInt64, UInt64}
+    none = Pointer(Void).new(0_u64)
+    handle = LibWtopDisk.CreateFileW(device, 0, SHARE_ALL, none, OPEN_EXISTING, 0, none)
+    return {0_u64, 0_u64, 0_u64, 0_u64} if handle.address == INVALID_HANDLE
+    returned = 0
+    done = LibWtopDisk.DeviceIoControl(handle, IOCTL_DISK_PERFORMANCE, none, 0, @answer.as(Void*), 88, pointerof(returned), none)
+    LibWtopDisk.CloseHandle(handle)
+    done == 0 ? {0_u64, 0_u64, 0_u64, 0_u64} : {@answer[0], @answer[1], @answer[4], @answer[7]}
+  end
 end
 
 # The network adapters. Windows lists every filter and tunnel as one too,
-# some dozens of them, so those that are hardware are looked up now and then
-# and asked for one by one between.
+# some dozens of them, so those that are hardware and up are looked up now
+# and then and asked for one by one between.
 pub class Network
   @ids : Array(UInt64)
   @row : Pointer(UInt8)
@@ -129,8 +170,9 @@ pub class Network
     end
     list = [] of AdapterTotals
     @ids.each do |id|
-      ROW_SIZE.times { |i| @row[i] = 0_u8 }
-      @row.as(Pointer(UInt64)).value = id
+      # Asked by the first of its fields that is not zero.
+      @row.as(Pointer(UInt64))[0] = id
+      @row.as(Pointer(UInt64))[1] = 0_u64
       if LibWtopNetwork.GetIfEntry2(@row.as(Void*)) != 0_u32
         # It was unplugged.
         @looked = nil
@@ -150,12 +192,13 @@ pub class Network
   private def hardware : Array(UInt64)
     ids = [] of UInt64
     table = Pointer(Void).new(0_u64)
-    return ids if LibWtopNetwork.GetIfTable2(pointerof(table)) != 0_u32
+    return ids if LibWtopNetwork.GetIfTable2Ex(NO_STATISTICS, pointerof(table)) != 0_u32
     defer LibWtopNetwork.FreeMibTable(table)
     bytes = table.as(UInt8*)
     bytes.as(Pointer(UInt32)).value.to_i32.times do |i|
       row = bytes + 8 + i * ROW_SIZE
-      ids << row.as(Pointer(UInt64)).value if row[ROW_FLAGS] & 1_u8 != 0_u8
+      up = (row + ROW_STATUS).as(Pointer(UInt32)).value == 1_u32
+      ids << row.as(Pointer(UInt64)).value if up && row[ROW_FLAGS] & 1_u8 != 0_u8
     end
     ids
   end
