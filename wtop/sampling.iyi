@@ -181,7 +181,8 @@ pub class Sampler
   @mhz : Int32
   getter cpu_name : String
 
-  def initialize
+  # *program* is the path of wtop, for the counters.
+  def initialize(@program : String = "")
     @native = Native.new
     @time = 0_u64
     @cores = [] of CoreTimes
@@ -226,7 +227,7 @@ pub class Sampler
     gpu_loads = Hash(UInt64, Float64).new
     # Loading the counters takes near half a second, which the first frame
     # does not wait for.
-    counters = first ? nil : (@counters ||= CounterSet.new)
+    counters = first ? nil : (@counters ||= CounterSet.new(@program))
     if counters.is_a?(CounterSet)
       counters.read
       gpus = counters.gpus

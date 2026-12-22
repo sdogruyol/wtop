@@ -4,6 +4,8 @@ module wtop
 import std/int
 import std/text
 import std/time::{Time}
+import std/process::{Process}
+import wtop/adapters::{nvidia_limit}
 import wtop/drawing::{Screen}
 import wtop/sampling::{Sampler, Snapshot, ProcessRow}
 import wtop/sockets::{sockets}
@@ -105,7 +107,7 @@ def describe(state : State) : Nil
 end
 
 def once(columns : Int32, rows : Int32) : Nil
-  sampler = Sampler.new
+  sampler = Sampler.new(Process.executable || "")
   state = start(sampler)
   # The second reading brings the performance counters, whose rates need a
   # third.
@@ -179,7 +181,7 @@ end
 
 def run : Nil
   fail("standard input and output must be a terminal; --once prints one frame") unless Terminal.tty?
-  sampler = Sampler.new
+  sampler = Sampler.new(Process.executable || "")
   state = start(sampler)
   state.restore(load_settings)
   Terminal.enter_alt_screen
@@ -204,6 +206,9 @@ if args.empty?
   run
 elsif args[0] == "--once"
   print_once(args.size > 1 ? args[1] : "100x30")
+elsif args[0] == "--nvidia-limit"
+  # Asked by wtop itself, in a process of its own.
+  puts nvidia_limit(args.size > 1 ? args[1] : "")
 elsif args[0] == "--version"
   puts "wtop #{VERSION}"
 elsif args[0] == "--help"

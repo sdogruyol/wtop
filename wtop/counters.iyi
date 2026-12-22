@@ -170,7 +170,8 @@ pub class CounterSet
   getter watts : Int32
   getter gpus : Array(GpuInfo)
 
-  def initialize
+  # *program* is the path of wtop, for the adapters.
+  def initialize(program : String = "")
     none = Pointer(Void).new(0_u64)
     @query = none
     @engines = none
@@ -182,7 +183,7 @@ pub class CounterSet
     @energy = none
     @capacity = 1_u32 << 16
     @items = Pointer(UInt8).malloc(@capacity.to_u64)
-    @adapters = AdapterList.new
+    @adapters = AdapterList.new(program)
     @loads = Hash(UInt64, Float64).new
     @memory = Hash(UInt64, UInt64).new
     @speed = 0.0

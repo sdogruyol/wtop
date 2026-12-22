@@ -1,12 +1,13 @@
 # The graphics adapters, of whichever maker, and their sensors. Windows asks
 # every driver the same questions here, as Task Manager does; only NVIDIA's
-# library is asked besides, for the power in watts.
+# library is asked besides, for the most a GPU of theirs may draw.
 
 @[Unsafe("asks the graphics drivers through gdi32 and NVIDIA's nvml.dll")]
 module wtop/adapters
 
 import std/int
 import std/format::{sprintf}
+import std/process::{ChildProcess, Process, Redirect}
 import wtop/wide::{narrow_until_zero, wide}
 
 @[Link("gdi32")]
@@ -97,15 +98,14 @@ end
 pub class AdapterList
   # What was learnt of each, nil for what is no GPU.
   @known : Hash(UInt64, Adapter?)
-  @library : Pointer(Void)
-  @looked : Bool
-  @devices : Hash(UInt64, Pointer(Void))
+  # The most each NVIDIA GPU may draw, in milliwatts, 0 if it is not known.
+  @limits : Hash(UInt64, Int32)
 
-  def initialize
+  # *program* is the path of wtop, which answers --nvidia-limit; without it
+  # their power is a percentage.
+  def initialize(@program : String = "")
     @known = Hash(UInt64, Adapter?).new
-    @library = Pointer(Void).new(0_u64)
-    @looked = false
-    @devices = Hash(UInt64, Pointer(Void)).new
+    @limits = Hash(UInt64, Int32).new
   end
 
   # The GPUs there are now, those with the most memory of their own first.
@@ -145,8 +145,8 @@ pub class AdapterList
     data = Pointer(UInt8).malloc(64_u64)
     answered = ask(handle, PERFORMANCE, data, 64)
     LibWtopGraphics.D3DKMTCloseAdapter(pointerof(handle))
-    watts = adapter.vendor == NVIDIA ? nvidia_watts(adapter) : 0
-    return Sensors.new(watts: watts) unless answered
+    return Sensors.new unless answered
+    watts = adapter.vendor == NVIDIA ? nvidia_watts(adapter, half(data, 52)) : 0
     readings(half(data, 56), half(data, 48), half(data, 52), watts)
   end
 
@@ -183,39 +183,54 @@ pub class AdapterList
     (record + at).as(Pointer(UInt32)).value
   end
 
-  # NVIDIA's driver puts nvml.dll in System32, and it is taken from nowhere
-  # else. It is loaded once a GPU of theirs is awake, for loading wakes it.
-  private def nvidia_watts(adapter : Adapter) : Int32
-    unless @looked
-      @looked = true
-      library = LibWtopLoader.LoadLibraryExW(wide("nvml.dll"), Pointer(Void).new(0_u64), SEARCH_SYSTEM32)
-      if library.address != 0_u64
-        start = LibWtopLoader.GetProcAddress(library, "nvmlInit_v2".to_unsafe)
-        @library = library if start.address != 0_u64 && c_function(Proc(Int32), start).call == 0
-      end
+  # Windows says its power as a share of the most it may draw, which is asked
+  # for once, when a GPU of theirs is first awake.
+  private def nvidia_watts(adapter : Adapter, tenths : UInt32) : Int32
+    limit = @limits[adapter.id]?
+    if limit.nil?
+      limit = @program.empty? ? 0 : asked_limit(slot(adapter))
+      @limits[adapter.id] = limit
     end
-    return 0 if @library.address == 0_u64
-    question = LibWtopLoader.GetProcAddress(@library, "nvmlDeviceGetPowerUsage".to_unsafe)
-    device = nvidia_device(adapter)
-    return 0 if question.address == 0_u64 || device.address == 0_u64
-    milliwatts = 0_u32
-    status = c_function(Proc(Pointer(Void), Pointer(UInt32), Int32), question).call(device, pointerof(milliwatts))
-    status == 0 ? (milliwatts // 1000_u32).to_i32 : 0
+    tenths < 2000_u32 ? (tenths.to_f64 * limit.to_f64 / 1_000_000.0).round.to_i : 0
   end
 
-  # The library's name for the adapter in the same slot, null if it has none.
-  private def nvidia_device(adapter : Adapter) : Pointer(Void)
-    found = @devices[adapter.id]?
-    return found if found.is_a?(Pointer(Void))
-    device = Pointer(Void).new(0_u64)
-    find = LibWtopLoader.GetProcAddress(@library, "nvmlDeviceGetHandleByPciBusId_v2".to_unsafe)
-    if find.address != 0_u64
-      slot = sprintf("00000000:%02X:%02X.0", adapter.bus, adapter.device)
-      c_function(Proc(Pointer(UInt8), Pointer(Pointer(Void)), Int32), find).call(slot.to_unsafe, pointerof(device))
-    end
-    @devices[adapter.id] = device
-    device
+  private def slot(adapter : Adapter) : String
+    sprintf("00000000:%02X:%02X.0", adapter.bus, adapter.device)
   end
+
+  # What this program answers to --nvidia-limit, or 0.
+  private def asked_limit(slot : String) : Int32
+    child = Process.spawn(@program, ["--nvidia-limit", slot], input: Redirect::Null, output: Redirect::Pipe, error: Redirect::Null)
+    return 0 unless child.is_a?(ChildProcess)
+    40.times do
+      break if child.ended?
+      sleep 25
+    end
+    # A driver that does not answer is not waited for.
+    child.kill unless child.ended?
+    text = child.stdout.read_all
+    child.wait
+    text.is_a?(String) ? (text.strip.to_i? || 0) : 0
+  end
+end
+
+# The most the NVIDIA GPU in *slot* may draw, in milliwatts, or 0. Their
+# library takes 20 MB and does not give it back, so a process that ends with
+# the answer asks it. The driver puts it in System32, and it is taken from
+# nowhere else.
+pub def nvidia_limit(slot : String) : Int32
+  library = LibWtopLoader.LoadLibraryExW(wide("nvml.dll"), Pointer(Void).new(0_u64), SEARCH_SYSTEM32)
+  return 0 if library.address == 0_u64
+  start = LibWtopLoader.GetProcAddress(library, "nvmlInit_v2".to_unsafe)
+  find = LibWtopLoader.GetProcAddress(library, "nvmlDeviceGetHandleByPciBusId_v2".to_unsafe)
+  ask = LibWtopLoader.GetProcAddress(library, "nvmlDeviceGetEnforcedPowerLimit".to_unsafe)
+  return 0 if start.address == 0_u64 || find.address == 0_u64 || ask.address == 0_u64
+  return 0 if c_function(Proc(Int32), start).call != 0
+  device = Pointer(Void).new(0_u64)
+  return 0 if c_function(Proc(Pointer(UInt8), Pointer(Pointer(Void)), Int32), find).call(slot.to_unsafe, pointerof(device)) != 0
+  milliwatts = 0_u32
+  status = c_function(Proc(Pointer(Void), Pointer(UInt32), Int32), ask).call(device, pointerof(milliwatts))
+  status == 0 ? milliwatts.to_i32 : 0
 end
 
 # The driver's tenths as whole numbers. One that has no sensor may answer

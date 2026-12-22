@@ -138,6 +138,8 @@ Two readings depend on your hardware:
 - CPU temperature is that of the hottest core. CPU power is that of the whole package, as the processor
   meters it, and is left out where Windows has no such meter.
 - Ports and connections are those of now, also while looking at the past.
+- The watts of an NVIDIA GPU are the percentage Windows gives, of the most the card may draw. A second
+  wtop asks their library for that at the start, and ends.
 - The network is the sum of the hardware adapters; a VPN's traffic is counted on the adapter that
   carries it.
 
