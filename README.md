@@ -117,13 +117,14 @@ Press `?` in wtop to see them all. These are enough to start:
 | `<` `>` | lower or raise the priority of the process, or of all of the program |
 | **wtop itself** | |
 | `+` `-` | sample less or more often (250 ms to 5 s) |
+| `1` `2` `3` `4` `5` | hide or show the CPU, memory, GPU, disks, network |
 | `T` | another theme |
 | `?` | the keys |
 | `q`, `Ctrl-C` | quit |
 
 </details>
 
-The sorting, the view, the interval and the theme are kept in `%APPDATA%\wtop\settings`.
+The sorting, the view, the interval, the hidden panels and the theme are kept in `%APPDATA%\wtop\settings`.
 
 ## What the numbers mean
 

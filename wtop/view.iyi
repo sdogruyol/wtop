@@ -9,7 +9,7 @@ import std/indexable
 import std/text
 import wtop/counters::{GpuInfo}
 import wtop/drawing::*
-import wtop/monitor::{Grouping, Heading, Line, Place, State, SortKey}
+import wtop/monitor::{Grouping, Heading, Line, Part, Place, State, SortKey}
 import wtop/sampling::{DiskRow, ProcessRow, Snapshot}
 import wtop/themes::{THEMES}
 import wtop/width::{cut, fit, plain, right, width_of}
@@ -45,6 +45,7 @@ KEYS = [
   {"[  ]", "go back and forward in time"},
   {"b", "go back to the busiest moment"},
   {"+ -", "sample less or more often"},
+  {"1 2 3 4 5", "hide or show a panel"},
   {"T", "another theme"},
   {"Esc", "leave details, filter, the past"},
   {"q  Ctrl-C", "quit"},
@@ -63,20 +64,28 @@ pub def frame(state : State, columns : Int32, rows : Int32) : Array(String)
 
   top = rows * 33 // 100
   top = 6 if top < 6
+  top = 0 unless state.shows?(Part::Cpu)
   bottom = rows - top - 1
   side = 0
-  if columns >= SIDE_FROM
+  if columns >= SIDE_FROM && beside?(state)
     side = columns * 30 // 100
     side = 32 if side < 32
     side = 48 if side > 48
   end
 
-  lines = cpu_panel(state, columns, top)
+  lines = top == 0 ? [] of String : cpu_panel(state, columns, top)
   left = side == 0 ? [] of String : side_panels(state, side, bottom)
   right = processes(state, columns - side, bottom, side + 1, top + 1)
   bottom.times { |i| lines << (side == 0 ? right[i] : left[i] + right[i]) }
   lines << footer(state, columns)
   lines
+end
+
+# Whether any of the panels beside the table is shown and has something in it.
+def beside?(state : State) : Bool
+  snapshot = state.snapshot
+  state.shows?(Part::Memory) || state.shows?(Part::Network) || (state.shows?(Part::Gpu) && !snapshot.gpus.empty?) ||
+    (state.shows?(Part::Disks) && !snapshot.disks.empty?)
 end
 
 def percent(value : Float64) : String
@@ -189,28 +198,36 @@ end
 
 # ---- beside the processes
 
-# Memory and the network always, the GPU and the disks where there is room;
-# the rows left over go to the two graphs.
+# Those shown: memory and the network first, the GPU and the disks where there
+# is room. The rows left over go to the two graphs, or to the last panel.
 def side_panels(state : State, width : Int32, height : Int32) : Array(String)
   snapshot = state.snapshot
   gpus = snapshot.gpus
-  memory = 5
+  memory = state.shows?(Part::Memory) ? 5 : 0
   rest = height - memory
-  network = rest >= 4 ? 4 : 0
+  network = state.shows?(Part::Network) && rest >= 4 ? 4 : 0
   rest -= network
-  graphics = gpus_height(gpus, rest)
+  graphics = state.shows?(Part::Gpu) ? gpus_height(gpus, rest) : 0
   rest -= graphics
-  drives = rest >= 3 && !snapshot.disks.empty? ? snapshot.disks.size + 2 : 0
+  drives = state.shows?(Part::Disks) && rest >= 3 && !snapshot.disks.empty? ? snapshot.disks.size + 2 : 0
   drives = rest if drives > rest
   rest -= drives
-  extra = network == 0 ? rest : (rest >= 4 ? rest // 2 : 0)
-  memory += extra
-  network += rest - extra if network > 0
+  if memory > 0
+    extra = network == 0 ? rest : (rest >= 4 ? rest // 2 : 0)
+    memory += extra
+    rest -= extra
+  end
+  if network > 0
+    network += rest
+  elsif memory == 0
+    drives > 0 ? (drives += rest) : (graphics += rest)
+  end
 
-  lines = memory_panel(state, width, memory)
+  lines = memory == 0 ? [] of String : memory_panel(state, width, memory)
   gpu_panel(gpus, width, graphics).each { |line| lines << line } if graphics > 0
   disk_panel(snapshot.disks, width, drives).each { |line| lines << line } if drives > 0
   network_panel(state, width, network).each { |line| lines << line } if network > 0
+  (height - lines.size).times { lines << " " * width }
   lines
 end
 
@@ -399,7 +416,10 @@ def process_panel(state : State, width : Int32, height : Int32, left : Int32, to
   end
   lines << " " + paint(state.held_problem.empty? ? "nobody uses it" : state.held_problem, Palette.dim) if state.lines.empty? && !state.file.empty? && !state.editing
   place = state.lines.empty? ? 0 : state.cursor + 1
-  panel(table_title(state), "#{place}/#{state.lines.size}", lines, width, height, Palette.processes)
+  note = "#{place}/#{state.lines.size}"
+  # Said by the processor's panel otherwise.
+  note = "#{state.seconds_ago} s ago ─ #{note}" if state.paused && !state.shows?(Part::Cpu)
+  panel(table_title(state), note, lines, width, height, Palette.processes)
 end
 
 def table_title(state : State) : String
