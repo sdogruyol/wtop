@@ -177,12 +177,12 @@ pub class Sampler
   @disks : Array(DiskTotals)
   @adapters : Array(AdapterTotals)
   @network : Network
-  @counters : CounterSet?
+  @counters : CounterSet
   @mhz : Int32
   getter cpu_name : String
 
   # *program* is the path of wtop, for the counters.
-  def initialize(@program : String = "")
+  def initialize(program : String = "")
     @native = Native.new
     @time = 0_u64
     @cores = [] of CoreTimes
@@ -190,7 +190,7 @@ pub class Sampler
     @disks = [] of DiskTotals
     @adapters = [] of AdapterTotals
     @network = Network.new
-    @counters = nil
+    @counters = CounterSet.new(program)
     @mhz = @native.cpu_mhz
     @cpu_name = @native.cpu_name
   end
@@ -220,28 +220,16 @@ pub class Sampler
       cores.size.times { loads << 0.0 }
     end
 
-    mhz = 0
-    watts = 0
-    gpus = [] of GpuInfo
-    gpu_memory = Hash(UInt64, UInt64).new
-    gpu_loads = Hash(UInt64, Float64).new
-    # Loading the counters takes near half a second, which the first frame
-    # does not wait for.
-    counters = first ? nil : (@counters ||= CounterSet.new(@program))
-    if counters.is_a?(CounterSet)
-      counters.read
-      gpus = counters.gpus
-      gpu_memory = counters.memory
-      gpu_loads = counters.loads
-      watts = counters.watts
-      mhz = (@mhz.to_f64 * counters.speed / 100.0).round.to_i
-    end
+    counters = @counters
+    counters.read
+    # At first there is no speed yet, and 0 is not known.
+    mhz = (@mhz.to_f64 * counters.speed / 100.0).round.to_i
 
     snapshot = Snapshot.new(
       time: time, uptime: @native.uptime_seconds, cpu: share(elapsed - idle, elapsed), mhz: mhz, cores: loads,
-      memory: memory, processes: process_rows(@processes, processes, elapsed, seconds, gpu_loads, gpu_memory),
-      disks: disk_rows(@disks, drives, seconds), network: network_row(@adapters, links, seconds), gpus: gpus,
-      temperature: cpu_temperature, watts: watts
+      memory: memory, processes: process_rows(@processes, processes, elapsed, seconds, counters.loads, counters.memory),
+      disks: disk_rows(@disks, drives, seconds), network: network_row(@adapters, links, seconds), gpus: counters.gpus,
+      temperature: cpu_temperature, watts: counters.watts
     )
 
     @time = time

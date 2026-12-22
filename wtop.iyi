@@ -109,9 +109,6 @@ end
 def once(columns : Int32, rows : Int32) : Nil
   sampler = Sampler.new(Process.executable || "")
   state = start(sampler)
-  # The second reading brings the performance counters, whose rates need a
-  # third.
-  refresh(sampler, state)
   sleep 500
   refresh(sampler, state)
   frame(state, columns, rows).each { |line| puts line }

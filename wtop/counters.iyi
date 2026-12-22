@@ -1,7 +1,7 @@
 # What only the performance counters know: how busy each GPU is, and for
 # whom, how fast the processor runs, and on how much power.
 
-@[Unsafe("reads performance counters through pdh")]
+@[Unsafe("reads performance counters through advapi32")]
 module wtop/counters
 
 import std/int
@@ -10,12 +10,11 @@ import std/text
 import wtop/adapters::{Adapter, AdapterList, INTEL, Sensors}
 import wtop/wide::{narrow_until_zero, wide}
 
-@[Link("pdh")]
-lib ::LibWtopPdh
-  fun PdhOpenQueryW(source : UInt16*, user : UInt64, query : Void**) : UInt32
-  fun PdhAddEnglishCounterW(query : Void*, path : UInt16*, user : UInt64, counter : Void**) : UInt32
-  fun PdhCollectQueryData(query : Void*) : UInt32
-  fun PdhGetFormattedCounterArrayW(counter : Void*, format : UInt32, size : UInt32*, count : UInt32*, items : Void*) : UInt32
+@[Link("advapi32")]
+lib ::LibWtopCounters
+  fun PerfOpenQueryHandle(machine : UInt16*, query : Void**) : UInt32
+  fun PerfAddCounters(query : Void*, counters : Void*, size : UInt32) : UInt32
+  fun PerfQueryCounterData(query : Void*, answer : Void*, size : UInt32, needed : UInt32*) : UInt32
 end
 
 # A graphics adapter at work. *load* is its busiest engine, as Task Manager
@@ -143,22 +142,59 @@ pub def graphics_watts(meters : Array(Reading)) : Int32
   (total / 1000.0).round.to_i
 end
 
-FORMAT_DOUBLE =     0x8200_u32 # PDH_FMT_DOUBLE, not capped at 100
-MORE_DATA     = 0x800007D2_u32
-ITEM_SIZE     =             24
+# The averages between two readings of sums and how many are in them.
+pub def averages(before : Hash(String, {UInt64, UInt64}), after : Hash(String, {UInt64, UInt64})) : Array(Reading)
+  list = [] of Reading
+  after.each do |name, now|
+    old = before[name]?
+    next if old.nil? || now[0] <= old[0] || now[1] == old[1]
+    # How many there are is counted in 32 bits, and begins again after some
+    # hours.
+    count = now[1] > old[1] ? now[1] - old[1] : now[1] + (1_u64 << 32) - old[1]
+    list << Reading.new(name, (now[0] - old[0]).to_f64 / count.to_f64)
+  end
+  list
+end
 
-# The counters asked for, and the adapters they are about.
+# The counter sets, by the GUIDs their makers registered, as they lie in
+# memory.
+ENGINES        = {0x4D9C4764978C167D_u64, 0x81DC517374142498_u64}
+GPU_MEMORY     = {0x424DAB81BE2139C7_u64, 0xAC22937C7FD807B1_u64}
+PROCESS_MEMORY = {0x471377B4F802502B_u64, 0x5DDA5957E03BB381_u64}
+PROCESSORS     = {0x476F0378B4FC721A_u64, 0x360B819FA7A5BA89_u64}
+METERS         = {0x433817FB06EBF20D_u64, 0x78A67CF1997A8DA0_u64}
+
+ALL_INSTANCES     = 0xFFFFFFFF_u32
+NOT_ENOUGH_MEMORY =          8_u32
+
+# The shapes of an answer: one value, or one for each instance.
+SINGLE_COUNTER     = 1_u32
+MULTIPLE_INSTANCES = 4_u32
+
+# The counters asked for, and the adapters they are about. pdh.dll would
+# compute the same from the same source, but takes 4 MB and half a second to
+# load the names of every counter there is.
 pub class CounterSet
-  @query : Pointer(Void)
   @engines : Pointer(Void)
   @dedicated : Pointer(Void)
   @shared : Pointer(Void)
   @held : Pointer(Void)
   @borrowed : Pointer(Void)
   @clock : Pointer(Void)
+  @clock_base : Pointer(Void)
   @energy : Pointer(Void)
-  @items : Pointer(UInt8)
+  @energy_base : Pointer(Void)
+  @answer : Pointer(UInt8)
   @capacity : UInt32
+  # When the last answer was given, in 100 ns units.
+  @time : UInt64
+  # How long each engine had run at the last reading, by instance, and when
+  # that was.
+  @ran : Hash(UInt32, UInt64)
+  @ran_at : UInt64
+  # What the averages were made of at the last reading.
+  @clocked : Hash(String, {UInt64, UInt64})
+  @metered : Hash(String, {UInt64, UInt64})
   @adapters : AdapterList
   # Each process's share of the GPU it uses most, 0 to 100, and its memory on
   # all of them, as of the last reading.
@@ -172,48 +208,44 @@ pub class CounterSet
 
   # *program* is the path of wtop, for the adapters.
   def initialize(program : String = "")
-    none = Pointer(Void).new(0_u64)
-    @query = none
-    @engines = none
-    @dedicated = none
-    @shared = none
-    @held = none
-    @borrowed = none
-    @clock = none
-    @energy = none
-    @capacity = 1_u32 << 16
-    @items = Pointer(UInt8).malloc(@capacity.to_u64)
+    @engines = counter(ENGINES, 2)      # Utilization Percentage
+    @dedicated = counter(GPU_MEMORY, 2) # Dedicated Usage
+    @shared = counter(GPU_MEMORY, 3)    # Shared Usage
+    # Not the dedicated and shared usage, which for some processes add up to
+    # more than the adapter has in use.
+    @held = counter(PROCESS_MEMORY, 2)         # Local Usage
+    @borrowed = counter(PROCESS_MEMORY, 3)     # Non Local Usage
+    @clock = counter(PROCESSORS, 24, "_Total") # % Processor Performance
+    @clock_base = counter(PROCESSORS, 25, "_Total")
+    @energy = counter(METERS, 3) # Power
+    @energy_base = counter(METERS, 4)
+    @capacity = 1_u32 << 17
+    @answer = Pointer(UInt8).malloc(@capacity.to_u64)
+    @time = 0_u64
+    @ran = Hash(UInt32, UInt64).new
+    @ran_at = 0_u64
+    @clocked = Hash(String, {UInt64, UInt64}).new
+    @metered = Hash(String, {UInt64, UInt64}).new
     @adapters = AdapterList.new(program)
     @loads = Hash(UInt64, Float64).new
     @memory = Hash(UInt64, UInt64).new
     @speed = 0.0
     @watts = 0
     @gpus = [] of GpuInfo
-    query = none
-    if LibWtopPdh.PdhOpenQueryW(Pointer(UInt16).new(0_u64), 0_u64, pointerof(query)) == 0_u32
-      @query = query
-      @engines = counter("\\GPU Engine(*)\\Utilization Percentage")
-      @dedicated = counter("\\GPU Adapter Memory(*)\\Dedicated Usage")
-      @shared = counter("\\GPU Adapter Memory(*)\\Shared Usage")
-      # Not the dedicated and shared usage, which for some processes add up
-      # to more than the adapter has in use.
-      @held = counter("\\GPU Process Memory(*)\\Local Usage")
-      @borrowed = counter("\\GPU Process Memory(*)\\Non Local Usage")
-      @clock = counter("\\Processor Information(_Total)\\% Processor Performance")
-      @energy = counter("\\Energy Meter(*)\\Power")
-    end
   end
 
   # Takes a reading. A counter that is a rate needs two before it answers.
   def read : Nil
-    return if @query.address == 0_u64
-    return if LibWtopPdh.PdhCollectQueryData(@query) != 0_u32
-    speeds = values(@clock)
+    clocked = sums(@clock, @clock_base)
+    speeds = averages(@clocked, clocked)
+    @clocked = clocked
     @speed = speeds.empty? ? 0.0 : speeds[0].value
-    meters = values(@energy)
+    metered = sums(@energy, @energy_base)
+    meters = averages(@metered, metered)
+    @metered = metered
     @watts = package_watts(meters)
 
-    engines = values(@engines)
+    engines = running
     loads = Hash(UInt64, Float64).new
     engines.each do |reading|
       pid = pid_of(reading.name)
@@ -223,9 +255,10 @@ pub class CounterSet
 
     memory = Hash(UInt64, UInt64).new
     [@held, @borrowed].each do |kind|
-      values(kind).each do |reading|
-        pid = pid_of(reading.name)
-        memory[pid] = (memory[pid]? || 0_u64) + reading.value.to_u64
+      ask(kind) do |id, name, value|
+        next if value == 0_u64
+        pid = pid_of(narrow_until_zero(name, 256))
+        memory[pid] = (memory[pid]? || 0_u64) + value
       end
     end
     @memory = memory
@@ -244,44 +277,120 @@ pub class CounterSet
     nil
   end
 
+  # The engines that ran since the last reading, and the share of the time
+  # they did. Most of the thousand there are never run.
+  private def running : Array(Reading)
+    list = [] of Reading
+    ran = Hash(UInt32, UInt64).new
+    ask(@engines) do |id, name, value|
+      next if value == 0_u64
+      ran[id] = value
+      # One not seen before is new, or had not run.
+      before = @ran[id]? || 0_u64
+      next if @ran_at == 0_u64 || value <= before || @time <= @ran_at
+      load = (value - before).to_f64 * 100.0 / (@time - @ran_at).to_f64
+      list << Reading.new(narrow_until_zero(name, 256), load > 100.0 ? 100.0 : load)
+    end
+    # Without an answer the last one stays, or all they ever ran would count as
+    # run since.
+    return list if ran.empty?
+    @ran = ran
+    @ran_at = @time
+    list
+  end
+
   private def by_adapter(counter : Pointer(Void)) : Hash(UInt64, Float64)
     sums = Hash(UInt64, Float64).new
-    values(counter).each do |reading|
-      id = adapter_of(reading.name)
-      sums[id] = (sums[id]? || 0.0) + reading.value
+    ask(counter) do |instance, name, value|
+      id = adapter_of(narrow_until_zero(name, 256))
+      sums[id] = (sums[id]? || 0.0) + value.to_f64
     end
     sums
   end
 
-  private def counter(path : String) : Pointer(Void)
-    made = Pointer(Void).new(0_u64)
-    status = LibWtopPdh.PdhAddEnglishCounterW(@query, wide(path), 0_u64, pointerof(made))
-    status == 0_u32 ? made : Pointer(Void).new(0_u64)
-  end
-
-  private def values(counter : Pointer(Void)) : Array(Reading)
-    list = [] of Reading
-    return list if counter.address == 0_u64
-    size = @capacity
-    count = 0_u32
-    status = LibWtopPdh.PdhGetFormattedCounterArrayW(counter, FORMAT_DOUBLE, pointerof(size), pointerof(count), @items.as(Void*))
-    if status == MORE_DATA
-      @capacity = size + (1_u32 << 14)
-      @items = Pointer(UInt8).malloc(@capacity.to_u64)
-      size = @capacity
-      status = LibWtopPdh.PdhGetFormattedCounterArrayW(counter, FORMAT_DOUBLE, pointerof(size), pointerof(count), @items.as(Void*))
-    end
-    return list if status != 0_u32
-    count.to_i32.times do |i|
-      item = @items + i * ITEM_SIZE
-      # 0 and 1 are valid data; an instance that just came has none yet.
-      next if (item + 8).as(Pointer(UInt32)).value > 1_u32
-      value = (item + 16).as(Pointer(Float64)).value
-      # Most engines are idle, and their names are not needed.
-      next if value == 0.0
-      name = Pointer(UInt16).new(item.as(Pointer(UInt64)).value)
-      list << Reading.new(narrow_until_zero(name, 256), value)
+  # A counter that is an average is a sum and how many are in it, both since
+  # boot. By name: the meters give a package and their total one number.
+  private def sums(counter : Pointer(Void), base : Pointer(Void)) : Hash(String, {UInt64, UInt64})
+    counts = Hash(String, UInt64).new
+    ask(base) { |id, name, value| counts[text(name)] = value }
+    list = Hash(String, {UInt64, UInt64}).new
+    ask(counter) do |id, name, value|
+      known = text(name)
+      list[known] = {value, counts[known]? || 0_u64}
     end
     list
+  end
+
+  # A single value has no name.
+  private def text(name : Pointer(UInt16)) : String
+    name.address == 0_u64 ? "" : narrow_until_zero(name, 256)
+  end
+
+  # A query for one counter, null where Windows does not have it.
+  private def counter(set : {UInt64, UInt64}, id : Int32, instance : String = "*") : Pointer(Void)
+    none = Pointer(Void).new(0_u64)
+    query = none
+    return none if LibWtopCounters.PerfOpenQueryHandle(Pointer(UInt16).new(0_u64), pointerof(query)) != 0_u32
+    # PERF_COUNTER_IDENTIFIER, and the name of the instance after it.
+    size = 40 + (instance.bytesize * 2 + 2 + 7) // 8 * 8
+    question = Pointer(UInt8).malloc(size.to_u64)
+    question.as(Pointer(UInt64))[0] = set[0]
+    question.as(Pointer(UInt64))[1] = set[1]
+    fields = question.as(Pointer(UInt32))
+    fields[5] = size.to_u32
+    fields[6] = id.to_u32
+    fields[7] = ALL_INSTANCES
+    instance.bytesize.times { |i| (question + 40).as(Pointer(UInt16))[i] = instance.byte_at(i).to_u16 }
+    added = LibWtopCounters.PerfAddCounters(query, question.as(Void*), size.to_u32)
+    added == 0_u32 && fields[4] == 0_u32 ? query : none
+  end
+
+  # Asks for a counter, and gives each instance's number, name and value. The
+  # name lies in the answer, and is gone with the next.
+  private def ask(counter : Pointer(Void), & : UInt32, Pointer(UInt16), UInt64 -> Nil) : Nil
+    @answer.as(Pointer(UInt32))[1] = 0_u32
+    return if counter.address == 0_u64
+    needed = 0_u32
+    status = NOT_ENOUGH_MEMORY
+    4.times do
+      status = LibWtopCounters.PerfQueryCounterData(counter, @answer.as(Void*), @capacity, pointerof(needed))
+      break if status != NOT_ENOUGH_MEMORY
+      @capacity = needed + (1_u32 << 14)
+      @answer = Pointer(UInt8).malloc(@capacity.to_u64)
+    end
+    if status != 0_u32
+      @answer.as(Pointer(UInt32))[1] = 0_u32
+      return
+    end
+    @time = @answer.as(Pointer(UInt64))[2]
+    each_value { |id, name, value| yield id, name, value }
+  end
+
+  # Goes through the last answer: PERF_DATA_HEADER, PERF_COUNTER_HEADER and,
+  # for each instance, its header with the name and its data.
+  private def each_value(& : UInt32, Pointer(UInt16), UInt64 -> Nil) : Nil
+    return if @answer.as(Pointer(UInt32))[1] == 0_u32
+    head = (@answer + 48).as(Pointer(UInt32))
+    return if head[0] != 0_u32
+    if head[1] == SINGLE_COUNTER
+      yield 0_u32, Pointer(UInt16).new(0_u64), value_at(@answer + 64)
+    elsif head[1] == MULTIPLE_INSTANCES
+      count = (@answer + 64).as(Pointer(UInt32))[1]
+      item = @answer + 72
+      count.to_i32.times do
+        size = item.as(Pointer(UInt32))[0].to_i32
+        id = item.as(Pointer(UInt32))[1]
+        data = item + size
+        yield id, (item + 8).as(Pointer(UInt16)), value_at(data)
+        item = data + data.as(Pointer(UInt32))[1].to_i32
+      end
+    end
+    nil
+  end
+
+  private def value_at(data : Pointer(UInt8)) : UInt64
+    size = data.as(Pointer(UInt32))[0]
+    return (data + 8).as(Pointer(UInt64)).value if size == 8_u32
+    size == 4_u32 ? (data + 8).as(Pointer(UInt32)).value.to_u64 : 0_u64
   end
 end

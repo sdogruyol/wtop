@@ -1,7 +1,7 @@
 module tests/counters_test
 
 import wtop/adapters::{AMD, Adapter, INTEL, NVIDIA, Sensors, gpu?, integrated?, readings}
-import wtop/counters::{Reading, Use, adapter_loads, adapter_of, gpu_info, graphics_watts, package_watts, pid_of}
+import wtop/counters::{Reading, Use, adapter_loads, adapter_of, averages, gpu_info, graphics_watts, package_watts, pid_of}
 
 test "a processor's power is its package's, with nothing counted twice" do
   meters = [
@@ -72,4 +72,12 @@ test "the processor's meter for its graphics is Intel's integrated GPU's" do
   assert_eq 3, gpu_info(Adapter.new(1_u64, "UHD", INTEL, true, 0_u64, GIB), Use.new, Sensors.new, plane).watts
   assert_eq 0, gpu_info(Adapter.new(1_u64, "Arc", INTEL, false, GIB * 8_u64, GIB), Use.new, Sensors.new, plane).watts
   assert_eq 12, gpu_info(Adapter.new(1_u64, "RTX", NVIDIA, false, GIB * 8_u64, GIB), Use.new, Sensors.new(watts: 12), plane).watts
+end
+
+test "an average is what was added over how many times, also when the count began again" do
+  before = {"pkg" => {1000_u64, 10_u64}, "still" => {5_u64, 5_u64}, "again" => {100_u64, 4294967290_u64}}
+  after = {"pkg" => {1600_u64, 30_u64}, "still" => {5_u64, 9_u64}, "again" => {200_u64, 4_u64}, "new" => {9_u64, 9_u64}}
+  found = averages(before, after)
+  assert_eq ["pkg", "again"], found.map { |reading| reading.name }
+  assert_eq [30.0, 10.0], found.map { |reading| reading.value }
 end
