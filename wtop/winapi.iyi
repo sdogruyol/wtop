@@ -9,7 +9,7 @@ import wtop/wide::{narrow, narrow_until_zero, wide}
 @[Link("ntdll")]
 lib ::LibWtopNt
   # The class numbers: 5 is SystemProcessInformation, 8 is
-  # SystemProcessorPerformanceInformation.
+  # SystemProcessorPerformanceInformation, 80 is SystemMemoryListInformation.
   fun NtQuerySystemInformation(kind : UInt32, info : Void*, length : UInt32, needed : UInt32*) : Int32
   # The same of one group of processors.
   fun NtQuerySystemInformationEx(kind : UInt32, group : Void*, size : UInt32, info : Void*, length : UInt32, needed : UInt32*) : Int32
@@ -21,24 +21,7 @@ lib ::LibWtopNt
 end
 
 lib ::LibWtopKernel
-  struct PerformanceInfo
-    size : UInt32
-    commit_total : UInt64
-    commit_limit : UInt64
-    commit_peak : UInt64
-    physical_total : UInt64
-    physical_available : UInt64
-    system_cache : UInt64
-    kernel_total : UInt64
-    kernel_paged : UInt64
-    kernel_nonpaged : UInt64
-    page_size : UInt64
-    handles : UInt32
-    processes : UInt32
-    threads : UInt32
-  end
-
-  fun K32GetPerformanceInfo(info : PerformanceInfo*, size : UInt32) : Int32
+  fun GlobalMemoryStatusEx(status : Void*) : Int32
   fun GetActiveProcessorGroupCount : UInt16
   fun GetTickCount64 : UInt64
   fun GetSystemPowerStatus(status : UInt8*) : Int32
@@ -159,10 +142,13 @@ end
 PROCESS_INFORMATION    =                  5_u32
 NETWORK_COUNTERS       =                114_u32
 PROCESSOR_PERFORMANCE  =                  8_u32
+MEMORY_LISTS           =                 80_u32
 STATUS_LENGTH_MISMATCH =            -1073741820
 CORE_RECORD            =                     48
 PROCESS_RECORD         =                    256
 THREAD_RECORD          =                     80
+MEMORY_STATUS          =                     64
+PAGE                   =               4096_u64
 HKEY_LOCAL_MACHINE     = 0xFFFFFFFF80000002_u64
 ANY_TYPE               =             0xFFFF_u32
 
@@ -338,11 +324,14 @@ pub class Native
   # Received and sent, and whether this Windows counts them.
   @traffic : Pointer(UInt64)
   @counts : Bool
+  # What the smaller answers are written to.
+  @small : Pointer(UInt64)
 
   def initialize
     @capacity = 1 << 20
     @buffer = Pointer(UInt8).malloc(@capacity.to_u64)
     @known = Hash(UInt64, Known).new
+    @small = Pointer(UInt64).malloc(32_u64)
     @traffic = Pointer(UInt64).malloc(2_u64)
     @counts = false
     # This process by the handle every process has of itself.
@@ -436,23 +425,34 @@ pub class Native
   end
 
   def memory : MemoryInfo | NativeError
-    info = LibWtopKernel::PerformanceInfo.new
-    size = sizeof(LibWtopKernel::PerformanceInfo).to_u32
-    info.size = size
-    return NativeError.new("GetPerformanceInfo", 0) if LibWtopKernel.K32GetPerformanceInfo(pointerof(info), size) == 0
-    page = info.page_size
-    MemoryInfo.new(
-      total: info.physical_total * page,
-      available: info.physical_available * page,
-      cached: info.system_cache * page,
-      commit: info.commit_total * page,
-      commit_limit: info.commit_limit * page
-    )
+    # MEMORYSTATUSEX: its size and a percentage, then the memory there is and
+    # is left, and the same of what may be promised.
+    status = @small
+    status[0] = MEMORY_STATUS.to_u64
+    return NativeError.new("GlobalMemoryStatusEx", 0) if LibWtopKernel.GlobalMemoryStatusEx(status.as(Void*)) == 0
+    total = status[1]
+    available = status[2]
+    limit = status[3]
+    commit = limit > status[4] ? limit - status[4] : 0_u64
+    MemoryInfo.new(total: total, available: available, cached: cached, commit: commit, commit_limit: limit)
+  end
+
+  # What Task Manager calls cached: pages kept in case they are wanted again,
+  # and those still to be written first.
+  private def cached : UInt64
+    needed = 0_u32
+    lists = @small
+    return 0_u64 if LibWtopNt.NtQuerySystemInformation(MEMORY_LISTS, lists.as(Void*), 176_u32, pointerof(needed)) < 0
+    # Zeroed, free, modified, modified and not to be written, bad, and then
+    # the kept ones by each of eight priorities.
+    pages = lists[2] + lists[3]
+    8.times { |priority| pages += lists[5 + priority] }
+    pages * PAGE
   end
 
   # Nil where there is none.
   def battery : Battery?
-    status = Pointer(UInt8).malloc(12_u64)
+    status = @small.as(Pointer(UInt8))
     return nil if LibWtopKernel.GetSystemPowerStatus(status) == 0
     # 128 is no battery and 255 not known, as is 255 for the percentage.
     return nil if status[1] >= 128_u8 || status[2] > 100_u8

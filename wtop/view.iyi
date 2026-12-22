@@ -256,7 +256,8 @@ def memory_panel(state : State, width : Int32, height : Int32) : Array(String)
   lines = [
     gauge("used", part(memory.used, memory.total), size_text(memory.used), inner),
     gauge("commit", part(memory.commit, memory.commit_limit), size_text(memory.commit), inner),
-    spread(paint("cached ", Palette.dim) + size_text(memory.cached), paint("free ", Palette.dim) + size_text(memory.available), inner),
+    # Not known where Windows does not tell.
+    spread(memory.cached == 0_u64 ? "" : paint("cached ", Palette.dim) + size_text(memory.cached), paint("free ", Palette.dim) + size_text(memory.available), inner),
   ]
   history = state.points(inner * 2).map { |point| point.memory }
   graph(history, inner, height - 2 - lines.size).each { |row| lines << row }
