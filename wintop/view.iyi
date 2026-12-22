@@ -10,7 +10,8 @@ import wintop/counters::{GpuInfo}
 import wintop/drawing::*
 import wintop/monitor::{Grouping, Heading, Line, Place, State, SortKey}
 import wintop/sampling::{DiskRow, ProcessRow, Snapshot}
-import itui/src/tui::{Ansi, Color, HelpBar, KeyBinding}
+import wintop/width::{cut, fit, plain, right, width_of}
+import itui/src/tui::{Color, HelpBar, KeyBinding}
 
 pub MIN_COLUMNS = 50
 pub MIN_ROWS    = 14
@@ -108,17 +109,6 @@ def part(some : UInt64, all : UInt64) : Float64
   all == 0_u64 ? 0.0 : some.to_f64 * 100.0 / all.to_f64
 end
 
-def right(text : String, width : Int32) : String
-  Ansi.pad_visible(text, width, :right)
-end
-
-# A name without control characters, which would move the cursor.
-def plain(name : String) : String
-  String.build do |io|
-    name.each_char { |char| io << (char < ' ' || char == '\u{7F}' ? '?' : char) }
-  end
-end
-
 # ---- the processor
 
 def cpu_panel(state : State, width : Int32, height : Int32) : Array(String)
@@ -126,7 +116,7 @@ def cpu_panel(state : State, width : Int32, height : Int32) : Array(String)
   inner = width - 2
   tall = height - 2
   cores = core_lines(snapshot.cores, tall, inner // 2)
-  side = cores.empty? ? 0 : Ansi.visible_width(cores[0]) + 1
+  side = cores.empty? ? 0 : width_of(cores[0]) + 1
   room = inner - side
   loads = state.points(room * 2).map { |point| point.cpu }
   plot = graph(loads, room, tall - 1)
@@ -350,13 +340,13 @@ def process_panel(state : State, width : Int32, height : Int32, left : Int32, to
 end
 
 def table_title(state : State) : String
-  return "filter: #{state.filter}▏" if state.editing
+  return "filter: #{plain(state.filter)}▏" if state.editing
   title = case state.grouping
           in Grouping::Flat    then "processes"
           in Grouping::Program then "programs"
           in Grouping::Tree    then "process tree"
           end
-  state.filter.empty? ? title : "#{title} ─ filter: #{state.filter}"
+  state.filter.empty? ? title : "#{title} ─ filter: #{plain(state.filter)}"
 end
 
 def process_line(state : State, line : Line, columns : Array(Column)) : String
@@ -386,8 +376,8 @@ end
 def name_cell(line : Line, width : Int32) : String
   count = line.members.size > 1 ? " ×#{line.members.size}" : ""
   branch = line.branch.size > width // 2 ? "… " : line.branch
-  name = Ansi.truncate_visible(plain(line.row.name), width - branch.size - count.size)
-  Ansi.pad_visible(paint(branch, Palette.empty) + name + paint(count, Palette.dim), width)
+  name = cut(plain(line.row.name), width - branch.size - count.size)
+  fit(paint(branch, Palette.empty) + name + paint(count, Palette.dim), width)
 end
 
 # One row of graph as tall as the most it shows, and 4% at least.
@@ -457,7 +447,7 @@ def keys_line(state : State, width : Int32) : String
              end
   while !bindings.empty?
     line = " " + HelpBar.new(bindings).render
-    return fit(line, width) if Ansi.visible_width(line) <= width
+    return fit(line, width) if width_of(line) <= width
     bindings = bindings[0, bindings.size - 1]
   end
   " " * width

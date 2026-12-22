@@ -69,6 +69,7 @@ The sorting, the view and the interval are kept in `%APPDATA%\wintop\settings`.
 - `wintop/sampling.iyi`: percentages and rates from two readings
 - `wintop/monitor.iyi`: sorting, grouping, history, cursor, keys
 - `wintop/drawing.iyi`: braille graphs, meters, panels, the screen
+- `wintop/width.iyi`: how many columns a text takes
 - `wintop/view.iyi`: the frame
 - `wintop/settings.iyi`: what is kept between runs
 

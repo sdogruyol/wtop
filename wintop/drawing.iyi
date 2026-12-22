@@ -5,6 +5,7 @@ module wintop/drawing
 import std/int
 import std/float
 import std/text
+import wintop/width::{cut, fit, width_of}
 import itui/src/tui::{Ansi, Color, Terminal}
 
 # wintop's colours.
@@ -90,15 +91,9 @@ pub def highlight(text : String, back : Color) : String
   Ansi.wrap(text, ["1", Palette.text.fg_sgr, back.bg_sgr])
 end
 
-# *text* in exactly *width* columns.
-pub def fit(text : String, width : Int32) : String
-  return "" if width <= 0
-  Ansi.pad_visible(Ansi.truncate_visible(text, width), width)
-end
-
 # *left* and *right* at the two ends of *width* columns.
 pub def spread(left : String, right : String, width : Int32) : String
-  gap = width - Ansi.visible_width(left) - Ansi.visible_width(right)
+  gap = width - width_of(left) - width_of(right)
   return fit(left, width) if gap < 1
   left + " " * gap + right
 end
@@ -191,11 +186,9 @@ pub def panel(title : String, note : String, lines : Array(String), width : Int3
   inner = width - 2
   heading = "─ " + title + " "
   tail = note.empty? ? "" : " " + note + " ─"
-  if heading.size + tail.size > inner
-    tail = ""
-    heading = fit(heading, inner) if heading.size > inner
-  end
-  rule = "─" * (inner - heading.size - tail.size)
+  tail = "" if width_of(heading) + width_of(tail) > inner
+  heading = cut(heading, inner)
+  rule = "─" * (inner - width_of(heading) - width_of(tail))
   wall = paint("│", color)
 
   rows = [] of String

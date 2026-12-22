@@ -5,6 +5,7 @@ import wintop/counters::{GpuInfo}
 import wintop/monitor::{State}
 import wintop/sampling::{DiskRow, NetworkRow, ProcessRow, Snapshot}
 import wintop/view::{frame}
+import wintop/width::{width_of}
 import wintop/winapi::{MemoryInfo}
 
 GIB = 1_u64 << 30
@@ -14,7 +15,7 @@ def machine(cores : Int32, disks : Int32, gpu : Bool) : Snapshot
   # Each the child of the one before, which makes the deepest tree there is.
   80.times do |i|
     rows << ProcessRow.new(
-      pid: (i + 1).to_u64 * 4_u64, name: "a_rather_long_process_name_#{i % 9}.exe", threads: 999, cpu: 100.0,
+      pid: (i + 1).to_u64 * 4_u64, name: i % 9 == 4 ? "微信🎮微信微信微信微信微信.exe" : "a_rather_long_process_name_#{i % 9}.exe", threads: 999, cpu: 100.0,
       memory: GIB * 1000_u64, started: i.to_u64, parent: i.to_u64 * 4_u64, io: 1.0e15, gpu: 100.0
     )
   end
@@ -36,7 +37,7 @@ SIZES = [{50, 14}, {83, 20}, {84, 14}, {84, 24}, {100, 30}, {137, 41}, {240, 70}
 # Every size with every way of looking, each line as wide as the terminal.
 def holds(cores : Int32, disks : Int32, gpu : Bool) : Nil
   taken = machine(cores, disks, gpu)
-  ["", "g", "e", "\r", "g\r", "x", "gx", "fname", "f", "?", " ", "ne\e[F"].each do |keys|
+  ["", "g", "e", "\r", "g\r", "x", "gx", "fname", "f微信", "f微信\r\r", "f", "?", " ", "ne\e[F"].each do |keys|
     state = State.new(taken, "A processor with quite a long name indeed @ 3.00GHz")
     state.update(taken)
     KeyEvent.parse_all(keys).each { |key| state.press(key) }
@@ -44,7 +45,7 @@ def holds(cores : Int32, disks : Int32, gpu : Bool) : Nil
       lines = frame(state, size[0], size[1])
       assert_eq size[1], lines.size, "#{size} after #{keys.inspect}"
       lines.each_with_index do |line, i|
-        assert_eq size[0], Ansi.visible_width(line), "line #{i} of #{size} after #{keys.inspect}: #{Ansi.strip(line)}"
+        assert_eq size[0], width_of(line), "line #{i} of #{size} after #{keys.inspect}: #{Ansi.strip(line)}"
       end
     end
   end

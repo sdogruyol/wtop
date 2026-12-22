@@ -1,0 +1,27 @@
+module tests/width_test
+
+import wintop/width::{cut, fit, plain, right, width_of}
+
+test "a wide character takes two columns, and a colour none" do
+  assert_eq 7, width_of("wt.exe┃")
+  assert_eq 8, width_of("微信.exe")
+  assert_eq 6, width_of("🎮.exe")
+  assert_eq 2, width_of("\e[1;38;2;1;2;3m微\e[0m")
+  assert_eq 4, width_of("⣿■▲×")
+end
+
+test "a cut never splits a wide character" do
+  assert_eq "微信", cut("微信", 4)
+  assert_eq "微…", cut("微信x", 4)
+  assert_eq "微… ", fit("微信微", 4)
+  assert_eq "a…", cut("\e[1mabc\e[0m", 2)
+  assert_eq "…", cut("微信", 1)
+  assert_eq "", cut("abc", 0)
+  assert_eq "  微", right("微", 4)
+end
+
+test "a name can neither move the cursor nor turn the text around" do
+  assert_eq "a?b?c?", plain("a\nb\u{202E}c\u{9B}")
+  assert_eq "e.exe", plain("e\u{301}\u{200D}.exe")
+  assert_eq "şğı微🎮", plain("şğı微🎮")
+end

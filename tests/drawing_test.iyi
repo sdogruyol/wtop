@@ -1,7 +1,8 @@
 module tests/drawing_test
 
 import itui/src/tui::{Ansi}
-import wintop/drawing::{Screen, Palette, braille, fit, graph, meter, panel, spread}
+import wintop/drawing::{Screen, Palette, braille, graph, meter, panel, spread}
+import wintop/width::{fit, width_of}
 
 def plain(lines : Array(String)) : Array(String)
   lines.map { |line| Ansi.strip(line) }
@@ -53,4 +54,8 @@ test "the screen writes only the rows that changed" do
   assert first.includes?("\e[2;1Htwo")
   assert_eq "\e[?2026h\e[2;1HTWO\e[?2026l", screen.changes(["one", "TWO"])
   assert_eq "", screen.changes(["one", "TWO"])
+end
+
+test "a panel keeps its size with a wide title" do
+  plain(panel("微信微信微信微信", "note", ["微信" * 20], 20, 4, Palette.cpu)).each { |row| assert_eq 20, width_of(row) }
 end
