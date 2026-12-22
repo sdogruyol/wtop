@@ -1,94 +1,172 @@
+<div align="center">
+
 # wtop
 
-A resource monitor for the Windows terminal, in the manner of btop, written in
-[iyi](https://iyi.dev) with [itui](https://github.com/canermastan/itui).
+**See what your Windows PC is doing, and what it was doing a minute ago.**
 
-- The processor and every core, memory, the disks and the network.
-- Every GPU, of any maker: AMD, Intel and NVIDIA, on a card or in the
-  processor, one or several.
-- A process table with CPU, GPU, memory and I/O, and a small CPU graph on each
-  line.
-- One line for each program, or the processes as a tree.
-- The last 300 samples are kept whole. Go back to the moment of a spike, or
-  have it found with `b`, and see which process it was.
-- Which process has a port open: filter by `:8080`. The details of a process
-  tell its ports and whom it is connected to.
-- Six themes, one of them for light backgrounds.
-- One exe, no administrator rights, no configuration to write.
+A fast, colourful resource monitor for the terminal, in the spirit of btop.<br>
+One small exe. No administrator rights, no driver, nothing to configure.
 
-## Running
+[Features](#features) · [Install](#install) · [Keys](#keys) · [What the numbers mean](#what-the-numbers-mean)
 
-iyi 0.22.0 and the Visual C++ build tools are needed to build it.
+<img src="docs/shots/overview.png" width="900" alt="wtop showing the processor and its cores, memory, two GPUs, disks, the network and the process table">
+
+</div>
+
+## Features
+
+- ⏪ **Go back in time.** The last 300 samples are kept, processes and all.
+- 🔌 **Find who has a port open.** Type `:3000` and there it is.
+- 🎮 **Every GPU.** AMD, Intel and NVIDIA, integrated or on a card, one or several.
+- 📦 **One line per program.** 26 `svchost.exe` become one, with their sum.
+- 🌳 **The process tree,** and the details of any process: path, command line, user, connections.
+- 🎯 **Act on it.** End a process or a whole program, or change its priority.
+- 🎨 **Six themes,** and the mouse works too.
+
+### What was that spike?
+
+The fans spin up, you open a monitor, and it is already over. In wtop press `b`: it goes back to the
+busiest moment and shows the processes as they were then. `[` and `]` step through time, and `Space`
+holds the picture still.
+
+<img src="docs/shots/busiest.png" width="820" alt="wtop 45 seconds in the past, at 97% CPU, with eight rustc.exe at the top of the table">
+
+### Who is using port 3000?
+
+Press `f` and type `:3000`. `Enter` shows the rest: where the program is, how it was started, and whom
+it is connected to. A `:` alone lists everything with an open port.
+
+<img src="docs/shots/port.png" width="820" alt="The table filtered by port 3000, with the details of node.exe above it">
+
+### Themes
+
+`T` goes to the next one, and wtop remembers it.
+
+<img src="docs/shots/themes.png" width="820" alt="The six themes: wtop, nord, gruvbox, dracula, gray and light">
+
+<sub>The pictures are frames drawn by wtop from a made-up machine.</sub>
+
+## Install
+
+wtop is built from source. You need [iyi](https://iyi.dev) 0.22.0 and the Visual C++ build tools.
+
+```powershell
+git clone https://github.com/sdogruyol/wtop
+cd wtop
+iyi build --release wtop.iyi -o wtop.exe
+```
+
+```powershell
+.\wtop.exe
+```
+
+`wtop.exe` needs no other file, so put it anywhere on your `PATH`. `wtop --once 120x40` prints a
+single frame and exits.
+
+## Keys
+
+Press `?` in wtop to see them all. These are enough to start:
+
+| Key | |
+|---|---|
+| `↑` `↓` | choose a process |
+| `Enter` | its details |
+| `f` | filter by name, pid or `:port` |
+| `g` / `e` | group by program / show as a tree |
+| `b` | go back to the busiest moment |
+| `x` | end the process, after asking |
+| `q` | quit |
+
+<details>
+<summary><b>All keys</b></summary>
+
+| Key | |
+|---|---|
+| **Move and sort** | |
+| `↑` `↓` `PgUp` `PgDn` `Home` `End`, `j` `k`, the wheel, a click | move in the table |
+| `←` `→`, or a click on a heading | sort by another column |
+| `c` `m` `i` `u` `p` `n` `t` | sort by CPU, memory, I/O, GPU, pid, name, threads |
+| `r` | reverse the order |
+| **Look closer** | |
+| `Enter` | details: path, command line, user, parent, ports, connections, GPU memory, CPU graph |
+| `f` or `/` | filter by name, by pid, or by open port as `:8080`; `Enter` keeps it, `Esc` clears it |
+| `g` | one line for each program |
+| `e` | the processes as a tree |
+| **Travel in time** | |
+| `Space` | hold the picture still |
+| `[` `]` | go back and forward |
+| `b` | the busiest moment: of memory or the GPU when sorted by it, of the CPU otherwise |
+| **Act** | |
+| `x` or `Delete` | end the process, or all of the program, after asking; unsaved work is lost |
+| `<` `>` | lower or raise the priority of the process, or of all of the program |
+| **wtop itself** | |
+| `+` `-` | sample less or more often (250 ms to 5 s) |
+| `T` | another theme |
+| `?` | the keys |
+| `q`, `Ctrl-C` | quit |
+
+</details>
+
+The sorting, the view, the interval and the theme are kept in `%APPDATA%\wtop\settings`.
+
+## What the numbers mean
+
+CPU and memory are counted as in Task Manager: a process's CPU is its share of the whole machine, and
+its memory is its private working set.
+
+Two readings depend on your hardware:
+
+- **CPU temperature** is shown while [Core Temp](https://www.alcpu.com/CoreTemp/) runs. The sensor
+  takes a driver to read, and Windows has no reading of its own that can be trusted.
+- **GPU sensors** are whatever the maker's driver tells Windows. Power is in watts for NVIDIA and for
+  Intel's integrated GPUs, and a percentage of the maximum for the others.
+
+<details>
+<summary><b>The fine print</b></summary>
+
+- I/O is everything a process reads and writes: disks, network and pipes.
+- A GPU's load is that of its busiest engine.
+- A process's GPU memory is what it has there now, which may be less than what Task Manager shows: its
+  numbers can add up to more than the GPU has in use.
+- An integrated GPU's memory counts what it borrows from the machine's.
+- A GPU that nothing uses is not asked for its sensors, so that a laptop can turn it off.
+- CPU temperature is that of the hottest core. CPU power is that of the whole package, as the processor
+  meters it, and is left out where Windows has no such meter.
+- Ports and connections are those of now, also while looking at the past.
+- The network is the sum of the hardware adapters; a VPN's traffic is counted on the adapter that
+  carries it.
+
+</details>
+
+So far wtop has run on Windows 11 with an Intel processor and an NVIDIA card. AMD and Intel GPUs are
+covered by tests, but not yet tried on real ones: if you have one, please
+[open an issue](https://github.com/sdogruyol/wtop/issues) with what `wtop --once 120x40` prints.
+
+## Development
 
 ```powershell
 iyi run wtop.iyi
 ```
 
 ```powershell
-iyi build --release wtop.iyi -o wtop.exe
+iyi test
 ```
 
-`wtop --once 120x40` prints one frame and exits.
+<details>
+<summary><b>Where things are</b></summary>
 
-## Keys
-
-| Key | |
+| File | |
 |---|---|
-| `↑` `↓` `PgUp` `PgDn` `Home` `End`, `j` `k`, the wheel, a click | move in the table |
-| `←` `→`, or a click on a heading | sort by another column |
-| `c` `m` `i` `u` `p` `n` `t` | sort by CPU, memory, I/O, GPU, pid, name, threads |
-| `r` | reverse the order |
-| `g` | one line for each program |
-| `e` | the processes as a tree |
-| `f` or `/` | filter by name, by pid, or by open port as `:8080` (`:` alone for any); `Enter` keeps it, `Esc` clears it |
-| `Enter` | details: path, command line, user, parent, ports, connections, GPU memory, CPU graph |
-| `x` or `Delete` | end the process, or all of the program, after asking; unsaved work is lost |
-| `<` `>` | lower or raise the priority of the process, or of all of the program |
-| `Space` | hold the picture still |
-| `[` `]` | go back and forward in time |
-| `b` | go back to the busiest moment: of memory or the GPU when sorted by it, of the CPU otherwise |
-| `+` `-` | sample less or more often (250 ms to 5 s) |
-| `T` | another theme |
-| `?` | the keys |
-| `q`, `Ctrl-C` | quit |
+| `wtop.iyi` | the options and the event loop |
+| `wtop/sampling.iyi` | percentages and rates from two readings |
+| `wtop/monitor.iyi` | sorting, grouping, history, cursor, keys |
+| `wtop/view.iyi` | the frame |
+| `wtop/drawing.iyi` | braille graphs, meters, panels, the screen |
+| `wtop/width.iyi` | how many columns a text takes |
+| `wtop/themes.iyi` | the colours |
+| `wtop/settings.iyi` | what is kept between runs |
+| `wtop/winapi.iyi`, `devices.iyi`, `counters.iyi`, `adapters.iyi`, `coretemp.iyi`, `sockets.iyi`, `wide.iyi` | the Windows calls, and the only `@[Unsafe]` modules |
 
-The sorting, the view, the interval and the theme are kept in `%APPDATA%\wtop\settings`.
+</details>
 
-## What the numbers are
-
-- A process's CPU is its share of the whole machine and its memory is its
-  private working set, as in Task Manager.
-- I/O is everything a process reads and writes: disks, network and pipes.
-- A GPU's load is that of its busiest engine. Load, memory, temperature, fan
-  and power come from Windows, which asks every maker's driver alike; what a
-  driver does not tell is left out.
-- A GPU's power is in watts for NVIDIA's and for Intel's in the processor, and
-  otherwise a percentage of the most it may draw.
-- A process's GPU memory is what it has there now, which may be less than what
-  Task Manager shows: its numbers can add up to more than the GPU has in use.
-- An integrated GPU's memory counts what it borrows from the machine's.
-- A GPU that nothing uses is not asked for its sensors, so that a laptop can
-  turn it off.
-- The processor's temperature is that of its hottest core, and is shown while
-  [Core Temp](https://www.alcpu.com/CoreTemp/) runs: Windows has no reading of
-  its own that can be trusted, and the sensor takes a driver to read.
-- The processor's power is that of the whole package, as the processor itself
-  meters it. It is left out where Windows has no such meter.
-- Ports and connections are those of now, also while looking at the past.
-- The network is the sum of the hardware adapters; a VPN's traffic is counted
-  on the adapter that carries it.
-
-## Layout
-
-- `wtop.iyi`: the options and the event loop
-- `wtop/winapi.iyi`, `devices.iyi`, `counters.iyi`, `adapters.iyi`, `coretemp.iyi`,
-  `sockets.iyi`, `wide.iyi`: the Windows calls, and the only `@[Unsafe]` modules
-- `wtop/sampling.iyi`: percentages and rates from two readings
-- `wtop/monitor.iyi`: sorting, grouping, history, cursor, keys
-- `wtop/drawing.iyi`: braille graphs, meters, panels, the screen
-- `wtop/width.iyi`: how many columns a text takes
-- `wtop/themes.iyi`: the colours
-- `wtop/view.iyi`: the frame
-- `wtop/settings.iyi`: what is kept between runs
-
-`iyi test` runs the tests.
+Written in [iyi](https://iyi.dev) with [itui](https://github.com/canermastan/itui).
