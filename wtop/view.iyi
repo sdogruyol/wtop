@@ -272,7 +272,7 @@ pub def short_name(name : String) : String
   short = name
   ["NVIDIA GeForce ", "NVIDIA ", "AMD ", "Intel(R) ", "Intel "].each do |maker|
     if short.starts_with?(maker)
-      short = short[maker.size, short.size - maker.size]
+      short = short[maker.bytesize, short.bytesize - maker.bytesize]
       break
     end
   end

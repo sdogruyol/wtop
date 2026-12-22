@@ -305,7 +305,7 @@ pub class State
   end
 
   private def at_port?(row : ProcessRow) : Bool
-    wanted = @filter[1, @filter.size - 1].strip
+    wanted = @filter[1, @filter.bytesize - 1].strip
     sockets_of(row).any? { |socket| socket.open? && (wanted.empty? || socket.port.to_s == wanted) }
   end
 
