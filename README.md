@@ -7,11 +7,33 @@
 A fast, colourful resource monitor for the terminal, in the spirit of btop.<br>
 One small exe. No administrator rights, no driver, nothing to configure.
 
-[Features](#features) · [Install](#install) · [Keys](#keys) · [What the numbers mean](#what-the-numbers-mean)
+[Install](#install) · [Features](#features) · [Keys](#keys) · [What the numbers mean](#what-the-numbers-mean)
 
 <img src="docs/shots/overview.png" width="900" alt="wtop showing the processor and its cores, memory, two GPUs, disks, the network and the process table">
 
 </div>
+
+## Install
+
+Paste this into PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/sdogruyol/wtop/master/install.ps1 | iex
+```
+
+Then run `wtop`. The same line brings it up to date.
+
+It is a single exe that needs nothing else, on 64-bit Windows 10 or 11. The
+[installer](install.ps1) checks its checksum, puts it in `%LOCALAPPDATA%\Programs\wtop` and adds that
+folder to your `PATH`. You can also take `wtop.exe` from the
+[releases](https://github.com/sdogruyol/wtop/releases/latest) and put it where you like.
+
+<details>
+<summary><b>Uninstall</b></summary>
+
+Delete `%LOCALAPPDATA%\Programs\wtop` and `%APPDATA%\wtop`, and take the first out of your `PATH`.
+
+</details>
 
 ## Features
 
@@ -45,23 +67,6 @@ it is connected to. A `:` alone lists everything with an open port.
 <img src="docs/shots/themes.png" width="820" alt="The six themes: wtop, nord, gruvbox, dracula, gray and light">
 
 <sub>The pictures are frames drawn by wtop from a made-up machine.</sub>
-
-## Install
-
-wtop is built from source. You need [iyi](https://iyi.dev) 0.22.0 and the Visual C++ build tools.
-
-```powershell
-git clone https://github.com/sdogruyol/wtop
-cd wtop
-iyi build --release wtop.iyi -o wtop.exe
-```
-
-```powershell
-.\wtop.exe
-```
-
-`wtop.exe` needs no other file, so put it anywhere on your `PATH`. `wtop --once 120x40` prints a
-single frame and exits.
 
 ## Keys
 
@@ -144,6 +149,8 @@ covered by tests, but not yet tried on real ones: if you have one, please
 
 ## Development
 
+You need [iyi](https://iyi.dev) 0.22.0 and the Visual C++ build tools.
+
 ```powershell
 iyi run wtop.iyi
 ```
@@ -151,6 +158,8 @@ iyi run wtop.iyi
 ```powershell
 iyi test
 ```
+
+`wtop --once 120x40` prints a single frame and exits.
 
 <details>
 <summary><b>Where things are</b></summary>
