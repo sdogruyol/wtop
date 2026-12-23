@@ -1,0 +1,192 @@
+module tests/linux_test
+
+import std/int
+import std/float
+import std/text
+import wtop/linux::{Command, LinuxMemory, Listing, Outcome, RawLinux, distribution_of, linux_rows, linux_sockets, listing, pid_in, running, signalling}
+import wtop/sampling::{ProcessRow}
+
+HEAD = "7991.05 63000.10\nMemTotal:       24000000 kB\nMemFree:        12000000 kB\nMemAvailable:   21000000 kB\n" +
+       "Buffers:          300000 kB\nCached:          8000000 kB\nSwapCached:            0 kB\nAnonPages:       2000000 kB\n" +
+       "Shmem:            100000 kB\nSReclaimable:     500000 kB\nSwapTotal:       8000000 kB\nSwapFree:        7990000 kB\n900\n"
+
+def file(pid : Int32, kind : String, text : String) : String
+  "==> /proc/#{pid}/#{kind} <==\n#{text}\n"
+end
+
+def stat(pid : Int32, name : String, parent : Int32, worked : Int32 = 0, started : Int32 = 100, state : String = "S", threads : Int32 = 1) : String
+  file(pid, "stat", "#{pid} (#{name}) #{state} #{parent} 1 1 0 -1 4194560 100 200 3 4 #{worked - worked // 3} #{worked // 3} 7 8 20 0 #{threads} 0 #{started} 9000000 250 18446744073709551615 1 1 0\n")
+end
+
+# What head prints: a kind of file after the other, and no more than each
+# has. The shell is 900, what WSL started for it 890 and 880.
+SAMPLE = HEAD + stat(1, "systemd", 0, 500, 1) + stat(40, "systemd-journal", 1) + stat(41, "a (b) c", 1, 30, 200, "T", 4) +
+         stat(42, "MainThread", 1, 10, 300, "S", 11) + stat(43, "two\nlines", 1) + stat(880, "SessionLeader", 2) +
+         stat(890, "Relay(900)", 880) + stat(900, "sh", 890) + stat(901, "head", 900) +
+         file(1, "statm", "5000 3000 2000 10 0 700 0\n") + file(41, "statm", "9000 900 1000 1 0 1 0\n") +
+         file(42, "statm", "300000 20000 4000 1 0 1 0\n") + file(40, "cmdline", "/usr/lib/systemd/systemd-journald\0") +
+         file(42, "cmdline", "/usr/bin/node\0server.js\0--port\x003000\0") + file(1, "cmdline", "/sbin/init\0") + file(43, "cmdline", "")
+
+def sample(text : String = SAMPLE) : Listing
+  none = [] of RawLinux
+  listing(text) || Listing.new(0_u64, LinuxMemory.new(0_u64, 0_u64, 0_u64, 0_u64, 0_u64), none, Hash(UInt64, Command).new)
+end
+
+test "the processes of Linux are read, without those that are wtop's own" do
+  found = sample
+  assert_eq 799105_u64, found.time
+  # Nothing is the parent of what started it, but a damaged answer may say so.
+  sample(HEAD + stat(890, "a", 900) + stat(900, "b", 890))
+  assert_eq [1, 40, 41, 42, 43], found.processes.map { |process| process.pid.to_i32 }
+  assert_eq ["systemd", "systemd-journald", "a (b) c", "node", "two\nlines"], found.processes.map { |process| process.name }
+  odd = found.processes[2]
+  assert_eq({1_u64, 30_u64, 200_u64, 4, true}, {odd.parent, odd.worked, odd.started, odd.threads, odd.stopped})
+  assert !found.processes[0].stopped
+end
+
+test "the memory of a process is what it shares with no other" do
+  found = sample
+  assert_eq 4096000_u64, found.processes[0].memory
+  # A process may give memory back while it is counted.
+  assert_eq 0_u64, found.processes[2].memory
+  assert_eq 16000_u64 * 4096_u64, found.processes[3].memory
+end
+
+test "a command line is a program and what it was told" do
+  commands = sample.commands
+  node = commands[42_u64]
+  assert_eq "/usr/bin/node", node.program
+  assert_eq "server.js --port 3000", node.arguments
+  assert_eq "/sbin/init", commands[1_u64].text
+  assert commands[43_u64]?.nil?
+  # One a program wrote itself.
+  own = sample(HEAD + stat(5, "sshd-session", 1) + file(5, "cmdline", "sshd-session: someone [priv]\0\0\0"))
+  assert_eq "sshd-session: someone [priv]", own.commands[5_u64].text
+  assert_eq "sshd-session", own.processes[0].name
+end
+
+test "where the memory of Linux went adds up" do
+  memory = sample.memory
+  kib = 1024_u64
+  assert_eq 12000000_u64 * kib, memory.free
+  assert_eq 2100000_u64 * kib, memory.programs
+  assert_eq 8700000_u64 * kib, memory.cache
+  assert_eq 10000_u64 * kib, memory.swapped
+  assert_eq memory.total, memory.free + memory.programs + memory.cache + memory.kernel
+end
+
+test "a shell that says something else is no answer" do
+  ["", "\n", "sh: cat: not found\n900\n", "7991.05 1\n", HEAD[0, HEAD.bytesize - 4], "1.00 1\nMemTotal: 0 kB\n9\n"].each do |text|
+    assert listing(text).nil?, text.inspect
+  end
+end
+
+test "the load is a share of all processors, and none for a new process" do
+  before = Hash(UInt64, RawLinux).new
+  sample.processes.each { |process| before[process.pid] = process }
+  later = sample(HEAD + stat(1, "systemd", 0, 550, 1) + stat(41, "another", 1, 90, 900) + stat(42, "node", 1, 100000, 300))
+  rows = linux_rows(before, later.processes, 100_u64, 16, 1)
+  assert_eq 3.125, rows[0].cpu
+  # The pid is that of one that ended.
+  assert_eq 0.0, rows[1].cpu
+  assert_eq 100.0, rows[2].cpu
+  linux_rows(before, later.processes, 0_u64, 16, 1).each { |row| assert_eq 0.0, row.cpu }
+end
+
+test "the pids of two distributions are not the same, nor any of Windows" do
+  rows = linux_rows(Hash(UInt64, RawLinux).new, sample.processes, 0_u64, 4, 2)
+  assert_eq pid_in(2, 41_u64), rows[2].pid
+  assert_eq pid_in(2, 1_u64), rows[2].parent
+  assert_eq 0_u64, rows[0].parent
+  assert_eq 41_u64, rows[2].number
+  assert rows[2].suspended
+  assert_eq 2, distribution_of(rows[2])
+  assert pid_in(1, 41_u64) != pid_in(2, 41_u64)
+  assert_eq 0, distribution_of(ProcessRow.new(0xFFFFFFFC_u64, "a.exe", 1, 0.0, 0_u64, 0_u64))
+end
+
+SOCKETS = "==> /proc/net/tcp <==\n  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n" +
+          "   0: 0100007F:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 111 1 0000000000000000 100 0 0 10 0\n" +
+          "   1: 3600007F:0035 00000000:0000 0A 00000000:00000000 00:00000000 00000000   991        0 222 1 0000000000000000 100 0 0 10 5\n" +
+          "   2: 0100007F:0BB8 0101A8C0:01BB 01 00000000:00000000 00:00000000 00000000  1000        0 333 1 0000000000000000 100 0 0 10 5\n" +
+          "   3: 0100007F:0BB8 0101A8C0:01BC 06 00000000:00000000 00:00000000 00000000  1000        0 0 1 0000000000000000 100 0 0 10 5\n" +
+          "\n==> /proc/net/tcp6 <==\n  sl  local_address\n" +
+          "   0: 00000000000000000000000001000000:1F90 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 444 1 0 100 0 0 10 0\n" +
+          "   1: 00000000000000000000000001000000:1F90 B80D0120000000000000000001000000:01BB 01 00000000:00000000 00:00000000 00000000  1000        0 555 1 0 100 0 0 10 0\n" +
+          "\n==> /proc/net/udp <==\n  sl  local_address\n" +
+          "  12: 00000000:14E9 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000        0 666 2 0000000000000000 0\n" +
+          "\n==> /proc/net/udp6 <==\n  sl  local_address\n" +
+          "/proc/41/fd:\nlrwx------ 1 1000 1000 64 Dec 23 12:00 3 -> socket:[111]\nlrwx------ 1 1000 1000 64 Dec 23 12:00 4 -> socket:[333]\n" +
+          "/proc/42/fd:\n/proc/43/fd:\nlrwx------ 1 1000 1000 64 Dec 23 12:00 19 -> socket:[444]\nlrwx------ 1 1000 1000 64 Dec 23 12:00 20 -> socket:[555]\nlrwx------ 1 1000 1000 64 Dec 23 12:00 21 -> socket:[666]\n"
+
+test "the ports and connections of Linux are those of its processes" do
+  found = linux_sockets(SOCKETS, 1)
+  told = found[0].map { |socket| "#{socket.pid & 0xFFFF_u64} #{socket.tcp ? "tcp" : "udp"} #{socket.port} #{socket.remote}" }
+  assert_eq ["41 tcp 3000 ", "41 tcp 3000 192.168.1.1:443", "43 tcp 8080 ", "43 tcp 8080 [2001:db8::1]:443", "43 udp 5353 "], told
+  # Whose this one is, only root is told.
+  assert_eq [53], found[1]
+  assert_eq pid_in(1, 41_u64), found[0][0].pid
+  assert linux_sockets("", 1)[0].empty?
+  assert linux_sockets("/proc/41/fd:\nsocket:[1]", 1)[0].empty?
+end
+
+def wide(text : String) : String
+  text.chars.map { |char| "#{char}\0" }.join
+end
+
+test "the names of the distributions that run are told from what is no name" do
+  assert_eq ["Ubuntu-24.04", "docker-desktop", "my_own.1"], running(wide("Ubuntu-24.04\r\ndocker-desktop\r\nmy_own.1\r\n"))
+  assert_eq ["Debian"], running("Debian\n")
+  assert running(wide("There are no running distributions.\r\n")).empty?
+  assert running(wide("wsl: a warning\r\n\r\n")).empty?
+  assert running("").empty?
+end
+
+test "a signal is sent to the process that was meant, and its fate read back" do
+  rows = [ProcessRow.new(pid_in(1, 41_u64), "a", 1, 0.0, 0_u64, 200_u64), ProcessRow.new(pid_in(1, 42_u64), "b", 1, 0.0, 0_u64, 300_u64)]
+  text = signalling("TERM", rows)
+  assert text.includes?("kill -TERM $1")
+  assert text.includes?("send 41 200; send 42 300; sleep 0.2; same 41 200 && echo there || echo done; same 42 300 && echo there || echo done")
+  # A shell ends at what it cannot read, and with it the view.
+  assert !text.includes?("; ;") && !text.includes?("\n") && !text.ends_with?("; ")
+  outcome = Outcome.new("TERM", rows, 0, ["sent", "refused", "there", "there"])
+  assert_eq ["there", "refused"], [outcome.word(0), outcome.word(1)]
+  outcome = Outcome.new("TERM", rows, 0, ["gone", "sent", "done", "done"])
+  assert_eq ["gone", "done"], [outcome.word(0), outcome.word(1)]
+  assert_eq "", Outcome.new("TERM", rows, 0, [] of String).word(1)
+end
+
+class Dice
+  @seed : UInt64
+
+  def initialize(@seed : UInt64)
+  end
+
+  def roll(sides : Int32) : Int32
+    @seed = (@seed * 1103515245_u64 + 12345_u64) & 0x7FFFFFFF_u64
+    ((@seed >> 8) % sides.to_u64).to_i32
+  end
+end
+
+# What a damaged answer may hold.
+SCRAPS = ["\n", " ", "(", ")", ":", "/", "==> /proc/", "==> /proc/1/stat <==\n", "socket:[", "18446744073709551615", "99999999999999999999999", "\0", ".", "x", ""]
+
+test "no answer that is damaged ends wtop" do
+  dice = Dice.new(20261223_u64)
+  [SAMPLE, SOCKETS].each do |whole|
+    1000.times do
+      text = whole
+      (dice.roll(4) + 1).times do
+        at = dice.roll(text.bytesize + 1)
+        gone = dice.roll(dice.roll(8) == 0 ? 400 : 12)
+        rest = at + gone > text.bytesize ? text.bytesize : at + gone
+        text = text[0, at] + SCRAPS[dice.roll(SCRAPS.size)] + text[rest, text.bytesize - rest]
+      end
+      found = listing(text)
+      linux_rows(Hash(UInt64, RawLinux).new, found.processes, 100_u64, 8, 1) if found.is_a?(Listing)
+      found.memory.kernel if found.is_a?(Listing)
+      linux_sockets(text, 1)
+      running(text)
+    end
+  end
+end

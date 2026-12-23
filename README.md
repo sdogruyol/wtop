@@ -228,6 +228,7 @@ iyi test
 | `wtop/past.iyi` | the last hour, kept as what changed |
 | `wtop/track.iyi` | the few numbers of every sample the graphs are drawn from |
 | `wtop/family.iyi` | who started whom |
+| `wtop/linux.iyi` | what runs inside WSL |
 | `wtop/view.iyi` | the frame |
 | `wtop/drawing.iyi` | braille graphs, meters, panels |
 | `wtop/display.iyi` | writes the cells that changed since the last frame |

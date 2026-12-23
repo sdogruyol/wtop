@@ -1,6 +1,7 @@
 module tests/heap_test
 
 import wtop/counters::{GpuInfo}
+import wtop/linux::{Outcome, RawLinux}
 import wtop/past::{Event}
 import wtop/sockets::{Socket}
 import wtop/winapi::{RawProcess}
@@ -9,6 +10,8 @@ test "no number that varies is where the collector takes it for an address" do
   assert_eq 0, offsetof(Event, @at) % 8
   assert_eq 0, offsetof(RawProcess, @handles) % 8
   assert_eq 0, offsetof(Socket, @port) % 8
+  assert_eq 0, offsetof(RawLinux, @threads) % 8
+  assert_eq 0, offsetof(Outcome, @young) % 8
   assert_eq 0, offsetof(GpuInfo, @watts) % 8
   assert_eq 0, offsetof(GpuInfo, @fan) % 8
 end

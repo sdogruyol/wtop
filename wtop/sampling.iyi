@@ -43,6 +43,11 @@ pub struct ProcessRow
                  @frozen : Bool = false)
   end
 
+  # The pid as the system it runs in has it, see wtop/linux.
+  def number : UInt64
+    @pid & 0xFFFFFFFF_u64
+  end
+
   # Whether it is known what goes through its sockets.
   def counted? : Bool
     @down >= 0.0

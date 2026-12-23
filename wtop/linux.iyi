@@ -1,0 +1,869 @@
+# What runs inside Linux. Windows shows all of WSL as one process, vmmemWSL,
+# and tells nothing of those in it. A shell in each distribution that runs is
+# told what to print of /proc: one shell, since starting wsl.exe takes 150 ms,
+# and only while Linux is looked at, since Linux does not go to sleep then.
+module wtop/linux
+
+import std/int
+import std/float
+import std/text
+import std/env::{ENV}
+import std/time::{Time}
+import wtop/child::{Child}
+import wtop/sampling::{ProcessRow}
+import wtop/sockets::{Socket, address_text}
+
+# The processes that hold WSL's memory, as newer and older versions call them.
+pub HOSTS = ["vmmemWSL", "vmmem"]
+
+# What passes the ports that are open in Linux on to Windows.
+pub RELAY = "wslrelay.exe"
+
+# A pid of Linux is one within its distribution. In wtop it has the number of
+# that in its upper half, which is 0 for a process of Windows.
+pub def pid_in(distribution : Int32, pid : UInt64) : UInt64
+  pid == 0_u64 ? 0_u64 : (distribution.to_u64 << 32) | pid
+end
+
+# The number of the distribution a process is in, 0 for one of Windows.
+pub def distribution_of(row : ProcessRow) : Int32
+  (row.pid >> 32).to_i32
+end
+
+# A process as Linux lists it. *worked* is how long it has kept a processor
+# busy and *started* when it did, in hundredths of a second, the latter since
+# Linux started; *memory* is what it shares with no other, in bytes.
+pub struct RawLinux
+  getter pid : UInt64
+  getter parent : UInt64
+  getter name : String
+  getter worked : UInt64
+  getter started : UInt64
+  getter memory : UInt64
+  getter threads : Int32
+  getter stopped : Bool
+
+  def initialize(@pid : UInt64, @parent : UInt64, @name : String, @worked : UInt64, @started : UInt64,
+                 @memory : UInt64, @threads : Int32, @stopped : Bool)
+  end
+end
+
+# How a process was started: the program, and what it was told.
+pub struct Command
+  getter program : String
+  getter arguments : String
+
+  def initialize(@program : String, @arguments : String)
+  end
+
+  def text : String
+    @arguments.empty? ? @program : "#{@program} #{@arguments}"
+  end
+end
+
+# Where the memory of Linux went, in bytes. *cache* is what files it has read
+# take, which it gives up when a program needs room.
+pub struct LinuxMemory
+  getter total : UInt64
+  getter free : UInt64
+  getter programs : UInt64
+  getter cache : UInt64
+  # What went out to the swap file.
+  getter swapped : UInt64
+
+  def initialize(@total : UInt64, @free : UInt64, @programs : UInt64, @cache : UInt64, @swapped : UInt64)
+  end
+
+  # What is left is the kernel's own.
+  def kernel : UInt64
+    known = @free &+ @programs &+ @cache
+    known > @total ? 0_u64 : @total - known
+  end
+end
+
+# What a distribution answered: *time* is how long Linux runs, in hundredths
+# of a second.
+pub struct Listing
+  getter time : UInt64
+  getter memory : LinuxMemory
+  getter processes : Array(RawLinux)
+  getter commands : Hash(UInt64, Command)
+
+  def initialize(@time : UInt64, @memory : LinuxMemory, @processes : Array(RawLinux), @commands : Hash(UInt64, Command))
+  end
+end
+
+# What is known of all of them. *names* has every distribution that was seen,
+# the one numbered 1 first, and *running* how many of them still run.
+pub struct Inside
+  getter rows : Array(ProcessRow)
+  getter commands : Hash(UInt64, Command)
+  getter names : Array(String)
+  getter running : Array(Int32)
+  getter memory : LinuxMemory?
+  getter time : UInt64
+  # Why there is nothing to see, or "".
+  getter problem : String
+
+  def initialize(@rows : Array(ProcessRow), @commands : Hash(UInt64, Command), @names : Array(String),
+                 @running : Array(Int32), @memory : LinuxMemory?, @time : UInt64, @problem : String = "")
+  end
+
+  def self.nothing(problem : String = "") : Inside
+    rows = [] of ProcessRow
+    names = [] of String
+    running = [] of Int32
+    new(rows, Hash(UInt64, Command).new, names, running, nil, 0_u64, problem)
+  end
+
+  def name_of(distribution : Int32) : String
+    @names[distribution - 1]? || ""
+  end
+end
+
+# ---- what the shell is told, and what its answers say
+
+# The pid of the shell comes before the processes, so that it is not among
+# them. head writes the name of a file before what is in it, and is the
+# cheapest way to read them all at once: 5 ms for 120 processes.
+pub LIST = "cat /proc/uptime /proc/meminfo; echo $$; head -c 600 /proc/[0-9]*/stat /proc/[0-9]*/statm /proc/[0-9]*/cmdline 2>/dev/null"
+
+# The sockets, and which processes have them open. Of others' processes only
+# root is told.
+pub PORTS = "head -c 400000 /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6 2>/dev/null; ls -l /proc/[0-9]*/fd 2>/dev/null | grep -E '^/proc|socket:'"
+
+# Linux cuts a process's name after this many characters.
+NAME_LIMIT = 15
+
+PAGE = 4096_u64
+
+# Where the line that has byte *at* in it ends.
+def line_end(text : String, at : Int32) : Int32
+  found = text.byte_index("\n", at)
+  found.is_a?(Int32) ? found : text.bytesize
+end
+
+# The number that begins at byte *at*, 0 if none does. One that is too large
+# to be right wraps around.
+def number_at(text : String, at : Int32) : UInt64
+  value = 0_u64
+  while at < text.bytesize
+    digit = text.byte_at(at)
+    break if digit < 48_u8 || digit > 57_u8
+    value = value &* 10_u64 &+ (digit - 48_u8).to_u64
+    at += 1
+  end
+  value
+end
+
+# Where the field *count* fields after the one at byte *at* begins, or *stop*.
+def field_after(text : String, at : Int32, count : Int32, stop : Int32) : Int32
+  while count > 0 && at < stop
+    count -= 1 if text.byte_at(at) == 32_u8
+    at += 1
+  end
+  at
+end
+
+# The answer to LIST, or nil if it is none.
+pub def listing(text : String) : Listing?
+  time = 0_u64
+  dot = text.byte_index(".")
+  time = number_at(text, 0) &* 100_u64 &+ number_at(text, dot + 1) if dot.is_a?(Int32)
+  sizes = Hash(String, UInt64).new
+  shell = 0_u64
+  at = line_end(text, 0) + 1
+  while at < text.bytesize
+    stop = line_end(text, at)
+    colon = text.byte_index(":", at)
+    if colon.is_a?(Int32) && colon < stop
+      value = colon + 1
+      while value < stop && text.byte_at(value) == 32_u8
+        value += 1
+      end
+      sizes[text[at, colon - at]] = number_at(text, value) << 10
+      at = stop + 1
+    else
+      shell = number_at(text, at)
+      at = stop + 1
+      break
+    end
+  end
+  total = sizes["MemTotal"]? || 0_u64
+  return nil if time == 0_u64 || total == 0_u64 || shell == 0_u64
+
+  processes = [] of RawLinux
+  places = Hash(UInt64, Int32).new
+  commands = Hash(UInt64, Command).new
+  each_file(text, at) do |pid, file, from, stop|
+    case file
+    when "stat"
+      process = process_from(text, from, stop)
+      if process.is_a?(RawLinux)
+        places[pid] = processes.size
+        processes << process
+      end
+    when "statm"
+      place = places[pid]?
+      if place.is_a?(Int32)
+        resident = field_after(text, from, 1, stop)
+        shared = number_at(text, field_after(text, resident, 1, stop))
+        pages = number_at(text, resident)
+        processes[place] = with_memory(processes[place], pages > shared ? (pages - shared) &* PAGE : 0_u64)
+      end
+    when "cmdline"
+      place = places[pid]?
+      if place.is_a?(Int32) && stop > from
+        command = command_from(text[from, stop - from])
+        commands[pid] = command unless command.program.empty?
+        processes[place] = with_name(processes[place], full_name(processes[place].name, command.program))
+      end
+    end
+  end
+  Listing.new(time, memory_from(sizes, total), without_own(processes, shell), commands)
+end
+
+# Yields the pid, the kind and the bounds of every file head printed: a line
+# "==> /proc/12/stat <==", what is in it and an empty line.
+def each_file(text : String, at : Int32, & : UInt64, String, Int32, Int32 -> Nil) : Nil
+  heading = text.byte_index("==> /proc/", at)
+  while heading.is_a?(Int32)
+    pid = heading + 10
+    slash = text.byte_index("/", pid)
+    from = line_end(text, heading) + 1
+    following = text.byte_index("\n==> /proc/", from - 1)
+    stop = following.is_a?(Int32) ? following : text.bytesize
+    # Before the first line of what is in it if that is nothing.
+    stop = from if stop < from
+    # " <==" and the end of the line come after the kind.
+    yield number_at(text, pid), text[slash + 1, from - slash - 6], from, stop if slash.is_a?(Int32) && slash + 6 < from
+    heading = following.is_a?(Int32) ? following + 1 : nil
+  end
+  nil
+end
+
+# "12 (a name) S 1 ...", see proc_pid_stat(5). There may be anything in the
+# name, also parentheses.
+def process_from(text : String, from : Int32, stop : Int32) : RawLinux?
+  open = text.byte_index("(", from)
+  return nil unless open.is_a?(Int32)
+  close = stop - 1
+  while close > open && text.byte_at(close) != 41_u8
+    close -= 1
+  end
+  return nil if close <= open
+  state = close + 2
+  parent = field_after(text, state, 1, stop)
+  worked = field_after(text, parent, 10, stop)
+  asked = field_after(text, worked, 1, stop)
+  threads = field_after(text, asked, 5, stop)
+  started = field_after(text, threads, 2, stop)
+  return nil if started >= stop
+  RawLinux.new(
+    pid: number_at(text, from), parent: number_at(text, parent), name: text[open + 1, close - open - 1],
+    worked: number_at(text, worked) &+ number_at(text, asked), started: number_at(text, started), memory: 0_u64,
+    threads: (number_at(text, threads) & 0xFFFFFF_u64).to_i32, stopped: text.byte_at(state) == 84_u8 || text.byte_at(state) == 116_u8
+  )
+end
+
+def with_memory(process : RawLinux, memory : UInt64) : RawLinux
+  RawLinux.new(process.pid, process.parent, process.name, process.worked, process.started, memory, process.threads, process.stopped)
+end
+
+def with_name(process : RawLinux, name : String) : RawLinux
+  RawLinux.new(process.pid, process.parent, name, process.worked, process.started, process.memory, process.threads, process.stopped)
+end
+
+# A command line has a zero after each of its words. One that a program wrote
+# itself, such as "sshd: someone", is a single text.
+def command_from(text : String) : Command
+  words = text.split('\0')
+  while !words.empty? && words[words.size - 1].strip.empty?
+    words = words[0, words.size - 1]
+  end
+  return Command.new("", "") if words.empty?
+  return Command.new(words[0], words[1, words.size - 1].join(" ")) if words.size > 1
+  space = words[0].byte_index(" ")
+  return Command.new(words[0].strip, "") unless space.is_a?(Int32)
+  Command.new(words[0][0, space], words[0][space + 1, words[0].bytesize - space - 1].strip)
+end
+
+# The name Linux has, unless it cut that short, or it is the one node gives
+# its first thread, and with it the process.
+def full_name(name : String, program : String) : String
+  file = program.split('/')
+  known = file.empty? ? "" : file[file.size - 1]
+  return name if known.empty?
+  return known if name.bytesize >= NAME_LIMIT && known.starts_with?(name)
+  name.ends_with?("MainThread") ? known : name
+end
+
+def memory_from(sizes : Hash(String, UInt64), total : UInt64) : LinuxMemory
+  shared = sizes["Shmem"]? || 0_u64
+  # Memory programs share is counted with the files.
+  cache = (sizes["Buffers"]? || 0_u64) &+ (sizes["Cached"]? || 0_u64) &+ (sizes["SReclaimable"]? || 0_u64)
+  cache = cache > shared ? cache - shared : 0_u64
+  swap = sizes["SwapTotal"]? || 0_u64
+  unused = sizes["SwapFree"]? || 0_u64
+  LinuxMemory.new(total, sizes["MemFree"]? || 0_u64, (sizes["AnonPages"]? || 0_u64) &+ shared, cache, swap > unused ? swap - unused : 0_u64)
+end
+
+# Without wtop's own *shell*, what that runs to answer, and what WSL started
+# for it alone.
+def without_own(processes : Array(RawLinux), shell : UInt64) : Array(RawLinux)
+  own = [shell]
+  at = processes.find { |process| process.pid == shell }
+  while at.is_a?(RawLinux)
+    parent = at.parent
+    break if parent <= 2_u64 || own.includes?(parent) || processes.count { |process| process.parent == parent } != 1
+    own << parent
+    at = processes.find { |process| process.pid == parent }
+  end
+  processes.reject { |process| own.includes?(process.pid) || process.parent == shell }
+end
+
+# The rows of a distribution, against what its processes had done *span*
+# hundredths of a second *before*, on a machine with so many *processors*.
+pub def linux_rows(before : Hash(UInt64, RawLinux), after : Array(RawLinux), span : UInt64, processors : Int32,
+                   distribution : Int32) : Array(ProcessRow)
+  room = span.to_f64 * processors.to_f64
+  after.map do |process|
+    cpu = 0.0
+    old = before[process.pid]?
+    if old.is_a?(RawLinux) && old.started == process.started && process.worked > old.worked && room > 0.0
+      cpu = (process.worked - old.worked).to_f64 * 100.0 / room
+      cpu = 100.0 if cpu > 100.0
+    end
+    ProcessRow.new(
+      pid: pid_in(distribution, process.pid), name: process.name, threads: process.threads, cpu: cpu,
+      memory: process.memory, started: process.started, parent: pid_in(distribution, process.parent),
+      suspended: process.stopped
+    )
+  end
+end
+
+# The answer to PORTS: the sockets whose process is known, and the ports that
+# are open in one that is not.
+pub def linux_sockets(text : String, distribution : Int32) : {Array(Socket), Array(Int32)}
+  owners = Hash(UInt64, UInt64).new
+  pid = 0_u64
+  split = text.byte_index("\n/proc/")
+  split = text.starts_with?("/proc/") ? 0 : (split.is_a?(Int32) ? split + 1 : text.bytesize)
+  at = split
+  while at < text.bytesize
+    stop = line_end(text, at)
+    if text.byte_at(at) == 47_u8
+      pid = number_at(text, at + 6)
+    else
+      inode = text.byte_index("socket:[", at)
+      owners[number_at(text, inode + 8)] = pid if inode.is_a?(Int32) && inode < stop
+    end
+    at = stop + 1
+  end
+  sockets = [] of Socket
+  unknown = [] of Int32
+  tcp = true
+  at = 0
+  while at < split
+    stop = line_end(text, at)
+    line = text[at, (stop > split ? split : stop) - at]
+    at = stop + 1
+    if line.starts_with?("==>")
+      tcp = line.includes?("/tcp")
+      next
+    end
+    # "0: 0100007F:0BB8 00000000:0000 0A ...", the inode the tenth.
+    fields = line.split(' ').reject { |field| field.empty? }
+    next if fields.size < 10 || !fields[0].ends_with?(":")
+    # Listening is 0A and connected 01; the others are being opened or closed.
+    listens = tcp ? fields[3] == "0A" : true
+    next unless listens || fields[3] == "01"
+    port = (hex(fields[1].split(':')[1]? || "") & 0xFFFF_u64).to_i32
+    owner = owners[number_at(fields[9], 0)]?
+    if owner.is_a?(UInt64)
+      sockets << Socket.new(pid_in(distribution, owner), tcp, port, listens ? "" : far_end(fields[2]))
+    elsif listens
+      unknown << port unless unknown.includes?(port)
+    end
+  end
+  {sockets, unknown}
+end
+
+def hex(text : String) : UInt64
+  value = 0_u64
+  text.each_char do |char|
+    digit = char.to_i?(16)
+    return value unless digit.is_a?(Int32)
+    value = (value << 4) | digit.to_u64
+  end
+  value
+end
+
+# "0100007F:0050" as 127.0.0.1:80. Each four bytes of an address are a number
+# as this processor has them, the last first.
+def far_end(text : String) : String
+  parts = text.split(':')
+  return text if parts.size != 2 || (parts[0].bytesize != 8 && parts[0].bytesize != 32)
+  bytes = [] of UInt8
+  (parts[0].bytesize // 8).times do |word|
+    4.times { |i| bytes << hex(parts[0][word * 8 + 6 - i * 2, 2]).to_u8 }
+  end
+  address = address_text(bytes)
+  address = "[#{address}]" if address.includes?(":")
+  "#{address}:#{hex(parts[1])}"
+end
+
+# What the shell is told to send *signal* to processes: each is looked at
+# again first, since its pid may be another's by now. It prints a word for
+# each, gone, refused or sent, and a moment later one more, there or done.
+pub def signalling(signal : String, rows : Array(ProcessRow)) : String
+  # The state is the first after the name, when it started the twentieth.
+  text = "same() { read -r l < /proc/$1/stat || return 1; set -- $2 ${l##*) }; [ \"${21}\" = \"$1\" ] && [ \"$2\" != Z ]; } 2>/dev/null; "
+  text += "send() { if ! same $1 $2; then echo gone; elif kill -#{signal} $1 2>/dev/null; then echo sent; else echo refused; fi; }; "
+  rows.each { |row| text += "send #{row.number} #{row.started}; " }
+  text += "sleep 0.2; "
+  text + rows.map { |row| "same #{row.number} #{row.started} && echo there || echo done" }.join("; ")
+end
+
+# What the shell is told to say of process *pid*: the folder it works in and
+# whose it is.
+def about(pid : UInt64) : String
+  "readlink /proc/#{pid}/cwd; echo; stat -c %U /proc/#{pid} 2>/dev/null"
+end
+
+# ---- the shells
+
+# How long the distributions that run are taken to stay the same, and how
+# long one may take to answer before it is said that it does not, in ms.
+LIST_LASTS = 10_000_i64
+PATIENCE   =  3_000_i64
+
+enum Question : Int32
+  List   = 0
+  Ports  = 1
+  About  = 2
+  Signal = 3
+end
+
+# Something to be told to a shell, and the processes it is about.
+struct Job
+  getter question : Question
+  getter command : String
+  getter rows : Array(ProcessRow)
+  # Of those, how many the others started, and what they are sent.
+  getter young : Int32
+  getter signal : String
+
+  def initialize(@question : Question, @command : String, @rows : Array(ProcessRow) = [] of ProcessRow, @young : Int32 = 0, @signal : String = "")
+  end
+end
+
+# What came of a signal, see `signalling`.
+pub struct Outcome
+  getter signal : String
+  getter rows : Array(ProcessRow)
+  getter young : Int32
+  @words : Array(String)
+
+  def initialize(@signal : String, @rows : Array(ProcessRow), @young : Int32, @words : Array(String))
+  end
+
+  # What came of it for one of the rows: gone or refused, or there or done if
+  # it was sent.
+  def word(index : Int32) : String
+    word = @words[index]? || ""
+    word == "sent" ? @words[@rows.size + index]? || "" : word
+  end
+end
+
+# The folder and the owner of a process, "" where Linux does not tell.
+pub struct About
+  getter row : ProcessRow
+  getter folder : String
+  getter user : String
+
+  def initialize(@row : ProcessRow, @folder : String, @user : String)
+  end
+end
+
+def now_ms : Int64
+  (Time.monotonic_nanoseconds // 1_000_000_u64).to_i64
+end
+
+# A distribution that runs, and the shell in it. The shell is told one thing
+# at a time, and the next once it has answered.
+class Distribution
+  getter name : String
+  getter number : Int32
+  getter rows : Array(ProcessRow)
+  getter listing : Listing?
+  @shell : Child
+  # The last line of every answer.
+  @last : String
+  @heard : String
+  @asked : Job?
+  getter asked_at : Int64
+  @waiting : Array(Job)
+  @before : Hash(UInt64, RawLinux)
+  getter ended : Bool
+
+  def initialize(@name : String, @number : Int32, @shell : Child)
+    @rows = [] of ProcessRow
+    @listing = nil
+    @last = ".end #{Time.monotonic_nanoseconds}"
+    @heard = ""
+    @asked = nil
+    @asked_at = 0_i64
+    @waiting = [] of Job
+    @before = Hash(UInt64, RawLinux).new
+    @ended = false
+  end
+
+  def waiting? : Bool
+    !@asked.nil?
+  end
+
+  def silent? : Bool
+    waiting? && now_ms - @asked_at >= PATIENCE
+  end
+
+  # Once is enough of what tells how things are now.
+  def ask(job : Job) : Nil
+    asked = @asked
+    if job.question != Question::Signal
+      return if asked.is_a?(Job) && asked.question == job.question
+      return if @waiting.any? { |other| other.question == job.question }
+    end
+    @waiting << job
+    tell
+  end
+
+  private def tell : Nil
+    return if waiting? || @waiting.empty?
+    job = @waiting.shift
+    @asked = job
+    @asked_at = now_ms
+    @ended = true unless @shell.write("#{job.command}\necho\necho '#{@last}'\n")
+    nil
+  end
+
+  # The signals it was to send and did not tell of.
+  def unsent : Array(Job)
+    jobs = @waiting.select { |job| job.question == Question::Signal }
+    asked = @asked
+    jobs.unshift(asked) if asked.is_a?(Job) && asked.question == Question::Signal
+    jobs
+  end
+
+  # What it was asked and the answer, once that is whole; nil until then.
+  def hear : {Job, String}?
+    asked = @asked
+    text = @shell.read
+    if text.nil?
+      @ended = true
+      return nil
+    end
+    return nil if text.empty? || asked.nil?
+    @heard += text
+    ending = "\n#{@last}\n"
+    return nil unless @heard.ends_with?(ending)
+    answer = @heard[0, @heard.bytesize - ending.bytesize]
+    @heard = ""
+    @asked = nil
+    tell
+    {asked, answer}
+  end
+
+  def take(listing : Listing, processors : Int32) : Nil
+    known = @listing
+    span = known.is_a?(Listing) && listing.time > known.time ? listing.time - known.time : 0_u64
+    @rows = linux_rows(@before, listing.processes, span, processors, @number)
+    @listing = listing
+    @before = Hash(UInt64, RawLinux).new
+    listing.processes.each { |process| @before[process.pid] = process }
+    nil
+  end
+
+  def close : Nil
+    @shell.close
+  end
+end
+
+# A shell in every distribution that runs, from `open` to `close`.
+pub class Shells
+  @processors : Int32
+  @opened : Bool
+  # wsl.exe, asked which distributions run, and what it said so far.
+  @list : Child?
+  @listed : Int64
+  @said : String
+  @open : Array(Distribution)
+  # Every distribution there was: the place of its name is its number, less 1.
+  @names : Array(String)
+  @problem : String
+  @sockets : Array(Socket)
+  @unknown : Array(Int32)
+  @connected : Bool
+  @about : About?
+  @outcomes : Array(Outcome)
+  # Whether one has answered for the first time.
+  @first : Bool
+
+  def initialize(@processors : Int32)
+    @opened = false
+    @list = nil
+    @listed = 0_i64
+    @said = ""
+    @open = [] of Distribution
+    @names = [] of String
+    @problem = ""
+    @sockets = [] of Socket
+    @unknown = [] of Int32
+    @connected = false
+    @about = nil
+    @outcomes = [] of Outcome
+    @first = false
+  end
+
+  def open : Nil
+    return if @opened
+    @opened = true
+    @problem = ""
+    list
+  end
+
+  def close : Nil
+    return unless @opened
+    @opened = false
+    @open.each { |distribution| distribution.close }
+    @open = [] of Distribution
+    list = @list
+    list.close if list.is_a?(Child)
+    @list = nil
+    @sockets = [] of Socket
+    @unknown = [] of Int32
+    @connected = false
+    @about = nil
+    @outcomes = [] of Outcome
+    @first = false
+  end
+
+  # How long ago the last question was asked that has no answer yet, in ms; nil
+  # if there is none.
+  private def waited : Int64?
+    now = now_ms
+    least = @list.nil? ? nil : now - @listed
+    @open.each do |distribution|
+      next unless distribution.waiting?
+      since = now - distribution.asked_at
+      least = since if least.nil? || since < least
+    end
+    least
+  end
+
+  # Whether an answer is worth waiting for before the next frame.
+  def soon? : Bool
+    waited = self.waited
+    waited.is_a?(Int64) && waited < 30_i64
+  end
+
+  # How long until `hear` is worth calling again, in ms, *longest* if nothing
+  # is on its way. Most answers take 5; one that takes long is not watched
+  # that closely.
+  def pace(longest : Int64) : Int64
+    waited = self.waited
+    return longest unless waited.is_a?(Int64)
+    pause = waited < 50_i64 ? 3_i64 : (waited < 1000_i64 ? 20_i64 : 200_i64)
+    pause < longest ? pause : longest
+  end
+
+  # Once a sample.
+  def ask : Nil
+    return unless @opened
+    list if @list.nil? && now_ms - @listed >= LIST_LASTS
+    @open.each { |distribution| distribution.ask(Job.new(Question::List, LIST)) }
+    nil
+  end
+
+  def ask_ports : Nil
+    @open.each { |distribution| distribution.ask(Job.new(Question::Ports, PORTS)) }
+    nil
+  end
+
+  def ask_about(row : ProcessRow) : Nil
+    distribution = at(row)
+    distribution.ask(Job.new(Question::About, about(row.number), [row])) if distribution.is_a?(Distribution)
+    nil
+  end
+
+  # Sends *signal* to processes of one distribution, the last *young* of which
+  # the others started, and answers whether it could be asked to.
+  def send(signal : String, rows : Array(ProcessRow), young : Int32) : Bool
+    distribution = at(rows[0])
+    return false unless distribution.is_a?(Distribution)
+    distribution.ask(Job.new(Question::Signal, signalling(signal, rows), rows, young, signal))
+    true
+  end
+
+  private def at(row : ProcessRow) : Distribution?
+    @open.find { |distribution| distribution.number == distribution_of(row) }
+  end
+
+  # Takes what has been answered since, and tells whether anything was.
+  def hear : Bool
+    return false unless @opened
+    news = false
+    list = @list
+    if list.is_a?(Child)
+      text = list.read
+      if text.is_a?(String)
+        @said += text
+      else
+        list.close
+        @list = nil
+        follow(running(@said))
+        news = true
+      end
+    end
+    @open.each do |distribution|
+      answer = distribution.hear
+      if answer.is_a?({Job, String})
+        take(distribution, answer[0], answer[1])
+        news = true
+      end
+      news = true if distribution.ended
+    end
+    ended = @open.select { |distribution| distribution.ended }
+    unless ended.empty?
+      ended.each do |distribution|
+        distribution.unsent.each { |job| @outcomes << Outcome.new(job.signal, job.rows, job.young, [] of String) }
+        distribution.close
+      end
+      @open = @open.reject { |distribution| distribution.ended }
+      @problem = "Linux has stopped" if @open.empty?
+      # It may only have been the shell.
+      @listed = 0_i64
+    end
+    news
+  end
+
+  private def take(distribution : Distribution, job : Job, answer : String) : Nil
+    case job.question
+    in Question::List
+      found = listing(answer)
+      if found.is_a?(Listing)
+        @first = true if distribution.listing.nil?
+        distribution.take(found, @processors)
+      end
+      @problem = "#{distribution.name} does not say what runs in it" if found.nil? && distribution.listing.nil?
+    in Question::Ports
+      found = linux_sockets(answer, distribution.number)
+      # Those of the others stay.
+      @sockets = @sockets.reject { |socket| (socket.pid >> 32).to_i32 == distribution.number }
+      found[0].each { |socket| @sockets << socket }
+      @unknown = found[1]
+      @connected = true
+    in Question::About
+      lines = answer.split('\n')
+      @about = About.new(job.rows[0], lines[0], lines.size > 2 ? lines[2] : (lines.size > 1 ? lines[1] : ""))
+    in Question::Signal
+      words = answer.split('\n').map { |word| word.strip }.reject { |word| word.empty? }
+      @outcomes << Outcome.new(job.signal, job.rows, job.young, words)
+    end
+    nil
+  end
+
+  # Has wsl.exe tell which distributions run, which starts none.
+  private def list : Nil
+    @listed = now_ms
+    @said = ""
+    child = Child.start("#{wsl} --list --running --quiet")
+    @list = child
+    @problem = "wsl.exe cannot be started" if child.nil? && @open.empty?
+    child.hang_up if child.is_a?(Child)
+    nil
+  end
+
+  private def wsl : String
+    "\"#{ENV["SystemRoot"]? || "C:\\Windows"}\\System32\\wsl.exe\""
+  end
+
+  # Opens a shell in those that run now, and lets go of those that do not.
+  private def follow(names : Array(String)) : Nil
+    @open.each { |distribution| distribution.close unless names.includes?(distribution.name) }
+    @open = @open.select { |distribution| names.includes?(distribution.name) }
+    names.each do |name|
+      next if @open.any? { |distribution| distribution.name == name }
+      @names << name unless @names.includes?(name)
+      number = (@names.index(name) || 0) + 1
+      shell = Child.start("#{wsl} -d #{name} --exec /bin/sh")
+      next unless shell.is_a?(Child)
+      distribution = Distribution.new(name, number, shell)
+      distribution.ask(Job.new(Question::List, LIST))
+      @open << distribution
+    end
+    @problem = @open.empty? ? "no Linux distribution is running" : ""
+  end
+
+  def inside : Inside
+    rows = [] of ProcessRow
+    commands = Hash(UInt64, Command).new
+    memory = nil
+    time = 0_u64
+    @open.each do |distribution|
+      listing = distribution.listing
+      next unless listing.is_a?(Listing)
+      distribution.rows.each { |row| rows << row }
+      listing.commands.each { |pid, command| commands[pid_in(distribution.number, pid)] = command }
+      # They are all in one machine.
+      memory = listing.memory
+      time = listing.time
+    end
+    problem = @problem
+    silent = @open.find { |distribution| distribution.silent? }
+    problem = "#{silent.name} does not answer" if silent.is_a?(Distribution) && rows.empty?
+    Inside.new(rows, commands, @names, @open.map { |distribution| distribution.number }, memory, time, problem)
+  end
+
+  # The sockets, and the ports open in processes of others, once each time
+  # they were told.
+  def take_sockets : {Array(Socket), Array(Int32)}?
+    return nil unless @connected
+    @connected = false
+    {@sockets, @unknown}
+  end
+
+  def take_about : About?
+    about = @about
+    @about = nil
+    about
+  end
+
+  def take_outcome : Outcome?
+    @outcomes.empty? ? nil : @outcomes.shift
+  end
+
+  # Whether a distribution has answered for the first time since this was last
+  # asked. What its processes do is known from the second time on.
+  def take_first? : Bool
+    first = @first
+    @first = false
+    first
+  end
+end
+
+# The names in what wsl.exe said, which is UTF-16: a name has only letters,
+# digits and ._- in it, and what says that none runs has spaces.
+pub def running(text : String) : Array(String)
+  names = [] of String
+  text.split('\0').join.split('\n').each do |line|
+    name = line.split('\r').join
+    names << name if plain?(name)
+  end
+  names
+end
+
+def plain?(name : String) : Bool
+  name.each_char { |char| return false unless char.ascii_alphanumeric? || char == '.' || char == '_' || char == '-' }
+  !name.empty?
+end
