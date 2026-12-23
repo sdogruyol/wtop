@@ -1,0 +1,54 @@
+module tests/child_test
+
+import std/env::{ENV}
+import wtop/child::{Child}
+
+SYSTEM = "#{ENV["SystemRoot"]? || "C:\\Windows"}\\System32"
+
+# What *child* prints until it ends, or until *last* is among it.
+def hear(child : Child, last : String = "\0") : String
+  text = ""
+  500.times do
+    heard = child.read
+    break if heard.nil?
+    text += heard
+    break if text.includes?(last)
+    sleep 10
+  end
+  text
+end
+
+test "a program is told things and answers, more than once" do
+  child = Child.start("\"#{SYSTEM}\\cmd.exe\" /d /q")
+  assert child.is_a?(Child)
+  if child.is_a?(Child)
+    3.times do |i|
+      assert child.write("echo answer #{i}& echo .end\r\n")
+      assert hear(child, ".end\r\n").includes?("answer #{i}\r\n.end")
+    end
+    child.close
+    assert child.read.nil?
+    assert !child.write("echo nobody hears this\r\n")
+    child.close
+  end
+end
+
+test "a program ends when it is told nothing more, and what it printed is whole" do
+  child = Child.start("\"#{SYSTEM}\\findstr.exe\" x")
+  if child.is_a?(Child)
+    # Cut in the middle of a letter.
+    text = "xğx\r\n"
+    assert child.write(text[0, 2]) && child.write(text[2, text.bytesize - 2])
+    20000.times { |i| child.write("x#{i}\r\n") if i % 40 == 0 }
+    child.hang_up
+    heard = hear(child)
+    assert heard.starts_with?("xğx\r\n"), heard[0, 20].inspect
+    assert heard.ends_with?("x19960\r\n"), heard.bytesize.to_s
+    assert child.read.nil?
+    child.close
+  end
+end
+
+test "what is not there is not started" do
+  assert Child.start("\"C:\\no such\\program.exe\"").nil?
+end

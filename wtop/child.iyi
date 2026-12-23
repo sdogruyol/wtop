@@ -1,0 +1,124 @@
+# Another program, run without a window and spoken to through pipes. It has a
+# console of its own: wsl.exe changes the modes of the one it runs in, which
+# std/process would make wtop's, and puts them back when it ends.
+
+@[Unsafe("starts a program and reads and writes its pipes through kernel32")]
+module wtop/child
+
+import std/int
+import wtop/wide::{wide}
+
+lib ::LibWtopChild
+  fun CreatePipe(read : Void**, write : Void**, security : Void*, size : Int32) : Int32
+  fun SetHandleInformation(handle : Void*, mask : Int32, flags : Int32) : Int32
+  fun PeekNamedPipe(pipe : Void*, buffer : Void*, size : Int32, read : Int32*, available : Int32*, left : Int32*) : Int32
+  fun ReadFile(handle : Void*, buffer : Void*, number_of_bytes_to_read : Int32, number_of_bytes_read : Int32*,
+               overlapped : Void*) : Int32
+  fun WriteFile(handle : Void*, buffer : Void*, number_of_bytes_to_write : Int32, number_of_bytes_written : Int32*,
+                overlapped : Void*) : Int32
+  fun InitializeProcThreadAttributeList(list : Void*, count : Int32, flags : Int32, size : UInt64*) : Int32
+  fun UpdateProcThreadAttribute(list : Void*, flags : Int32, attribute : UInt64, value : Void*, size : UInt64,
+                                previous : Void*, returned : Void*) : Int32
+  fun DeleteProcThreadAttributeList(list : Void*) : Void
+  fun CreateProcessW(application : UInt16*, command_line : UInt16*, process_attributes : Void*,
+                     thread_attributes : Void*, inherit_handles : Int32, creation_flags : Int32,
+                     environment : Void*, current_directory : UInt16*, startup_info : Void*,
+                     process_information : Void*) : Int32
+  fun CloseHandle(handle : Void*) : Int32
+end
+
+INHERIT          =           1
+NO_WINDOW        =  0x08000000
+EXTENDED_STARTUP =  0x00080000
+USE_HANDLES      =       0x100
+HANDLE_LIST      = 0x20002_u64
+
+# Room for what a program prints until it is read; one that prints more waits.
+PIPE_SIZE = 1 << 18
+
+pub class Child
+  @input : Pointer(Void)
+  @output : Pointer(Void)
+
+  private def initialize(@input : Pointer(Void), @output : Pointer(Void))
+  end
+
+  # Runs *command*, a program's path in quotes and what it is told; nil if
+  # that cannot be started.
+  def self.start(command : String) : Child?
+    none = Pointer(Void).new(0_u64)
+    # Theirs and ours of its input, then of its output.
+    ends = Pointer(Pointer(Void)).malloc(4_u64)
+    return nil if LibWtopChild.CreatePipe(ends, ends + 1, none, PIPE_SIZE) == 0
+    if LibWtopChild.CreatePipe(ends + 3, ends + 2, none, PIPE_SIZE) == 0
+      2.times { |i| LibWtopChild.CloseHandle(ends[i]) }
+      return nil
+    end
+    # It is given these two and no other: with a handle to wtop's console it
+    # would hold that.
+    theirs = Pointer(Pointer(Void)).malloc(2_u64)
+    theirs[0] = ends[0]
+    theirs[1] = ends[2]
+    2.times { |i| LibWtopChild.SetHandleInformation(theirs[i], INHERIT, INHERIT) }
+    size = 0_u64
+    LibWtopChild.InitializeProcThreadAttributeList(none, 1, 0, pointerof(size))
+    list = Pointer(UInt8).malloc(size).as(Void*)
+    LibWtopChild.InitializeProcThreadAttributeList(list, 1, 0, pointerof(size))
+    LibWtopChild.UpdateProcThreadAttribute(list, 0, HANDLE_LIST, theirs.as(Void*), 16_u64, none, none)
+    # STARTUPINFOEXW: the flags are its DWORD at byte 60, the three handles
+    # begin at byte 80 and the list is its last word.
+    info = Pointer(UInt64).malloc(14_u64)
+    info[0] = 112_u64
+    (info.as(Pointer(Int32)) + 15).value = USE_HANDLES
+    info[10] = theirs[0].address
+    info[11] = theirs[1].address
+    info[13] = list.address
+    made = Pointer(UInt64).malloc(3_u64)
+    started = LibWtopChild.CreateProcessW(Pointer(UInt16).new(0_u64), wide(command), none, none, 1, NO_WINDOW | EXTENDED_STARTUP,
+      none, Pointer(UInt16).new(0_u64), info.as(Void*), made.as(Void*)) != 0
+    LibWtopChild.DeleteProcThreadAttributeList(list)
+    2.times { |i| LibWtopChild.CloseHandle(theirs[i]) }
+    if !started
+      LibWtopChild.CloseHandle(ends[1])
+      LibWtopChild.CloseHandle(ends[3])
+      return nil
+    end
+    2.times { |i| LibWtopChild.CloseHandle(Pointer(Void).new(made[i])) }
+    new(ends[1], ends[3])
+  end
+
+  # Tells it *text*, which must be short enough for a pipe nobody reads yet,
+  # and answers whether it is there to be told.
+  def write(text : String) : Bool
+    return false if @input.address == 0_u64
+    written = 0
+    LibWtopChild.WriteFile(@input, text.to_unsafe.as(Void*), text.bytesize, pointerof(written), Pointer(Void).new(0_u64)) != 0
+  end
+
+  # What it has printed since it was last asked, "" if nothing; nil once it
+  # has ended. Never waits.
+  def read : String?
+    return nil if @output.address == 0_u64
+    none = Pointer(Void).new(0_u64)
+    nothing = Pointer(Int32).new(0_u64)
+    ready = 0
+    return nil if LibWtopChild.PeekNamedPipe(@output, none, 0, nothing, pointerof(ready), nothing) == 0
+    return "" if ready <= 0
+    got = 0
+    text = String.new(ready) { |bytes| LibWtopChild.ReadFile(@output, bytes.as(Void*), ready, pointerof(got), none) }
+    got == ready ? text : text[0, got]
+  end
+
+  # Lets go of it. A shell ends when it can be told nothing more.
+  def close : Nil
+    hang_up
+    LibWtopChild.CloseHandle(@output) if @output.address != 0_u64
+    @output = Pointer(Void).new(0_u64)
+  end
+
+  # It is told nothing more.
+  def hang_up : Nil
+    LibWtopChild.CloseHandle(@input) if @input.address != 0_u64
+    @input = Pointer(Void).new(0_u64)
+  end
+end
