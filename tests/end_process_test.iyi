@@ -86,6 +86,16 @@ def suspended?(pid : UInt64) : Bool
   !found.nil? && found.suspended
 end
 
+# Whether it comes to be so within two seconds. A thread that waits for its
+# turn is suspended when that comes, which takes a while on a busy machine.
+def soon?(& : -> Bool) : Bool
+  40.times do
+    return true if yield
+    sleep 50
+  end
+  false
+end
+
 test "a process is suspended, and goes on" do
   child = victim
   pid = child.pid.to_u64
@@ -94,9 +104,9 @@ test "a process is suspended, and goes on" do
   assert_eq "it has already ended", reason(suspend_process(pid, at - 1_u64, true))
   assert !suspended?(pid)
   assert_eq "ended", reason(suspend_process(pid, at, true))
-  assert suspended?(pid)
+  assert soon? { suspended?(pid) }
   assert_eq "ended", reason(suspend_process(pid, at, false))
-  assert !suspended?(pid)
+  assert soon? { !suspended?(pid) }
   assert_eq "this is wtop", reason(suspend_process(Process.pid.to_u64, 0_u64, true))
   child.kill
   child.wait
