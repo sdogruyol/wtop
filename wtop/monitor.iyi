@@ -740,8 +740,6 @@ pub class State
     when "q", "Q" then return false
     when "k"      then go(@cursor - 1)
     when "j"      then go(@cursor + 1)
-    when "h"      then sort_by(-1)
-    when "l"      then sort_by(1)
     when "c"      then sort_on(SortKey::Cpu)
     when "m"      then sort_on(SortKey::Memory)
     when "d"      then sort_on(SortKey::Growth)
