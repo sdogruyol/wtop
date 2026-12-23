@@ -539,6 +539,9 @@ test "the footer asks about the process by name and pid, then tells" do
   type(s, "n")
   s.tell("Ended it")
   assert Ansi.strip(frame(s, 80, 24)[23]).starts_with?(" Ended it ")
+  # A name in it is fit to be shown, as in the table.
+  s.tell("Ended gpj.\u{202E}exe (10)")
+  assert Ansi.strip(frame(s, 80, 24)[23]).starts_with?(" Ended gpj.?exe (10) ")
   type(s, "j")
   assert_eq "", s.notice
 end

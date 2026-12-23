@@ -649,7 +649,7 @@ def footer(state : State, width : Int32) : String
     question = " #{verb.capitalize} #{plain(called(doomed, state.young))}?"
     return paint(fit(question, width - keys.size), Palette.warning, true) + paint(keys, Palette.dim)
   end
-  return paint(fit(" " + state.notice, width), Palette.warning) unless state.notice.empty?
+  return paint(fit(" " + plain(state.notice), width), Palette.warning) unless state.notice.empty?
   keys_line(state, width)
 end
 
