@@ -7,9 +7,10 @@ import std/time::{Time}
 import std/process::{Process}
 import wtop/adapters::{nvidia_limit}
 import wtop/display::{Screen}
+import wtop/linux::{Shells, distribution_of}
 import wtop/sampling::{Sampler, Snapshot, ProcessRow}
 import wtop/sockets::{sockets}
-import wtop/winapi::{NativeError, EndError, end_process, process_details, shift_priority, suspend_process}
+import wtop/winapi::{EndError, NativeError, ProcessDetails, end_process, process_details, shift_priority, suspend_process}
 import wtop/heap::{mark_alone, tidy}
 import wtop/holders::{HoldersError, holders}
 import wtop/desktop::{windows}
@@ -60,11 +61,13 @@ def refresh(sampler : Sampler, state : State, second : Bool) : Bool
 end
 
 # Ends the processes the person said yes to, and answers whether any did.
-def end_confirmed(sampler : Sampler, state : State) : Bool
+def end_confirmed(sampler : Sampler, state : State, linux : Shells) : Bool
   confirmed = state.take_confirmed
   return false if confirmed.nil?
   rows = confirmed[0]
   young = confirmed[1]
+  # Those of Linux are asked to end first: they may have something to save.
+  return linux.send(state.forcing ? "KILL" : "TERM", rows, young) if distribution_of(rows[0]) > 0
   who = called(rows, young)
   refused = [] of String
   rows.each_with_index do |row, i|
@@ -106,11 +109,12 @@ end
 
 # Suspends the processes the person chose, or lets them go on, and answers
 # whether it did with any.
-def halt_chosen(state : State) : Bool
+def halt_chosen(state : State, linux : Shells) : Bool
   chosen = state.take_halted
   return false if chosen.nil?
   rows = chosen[0]
   suspend = chosen[2]
+  return linux.send(suspend ? "STOP" : "CONT", rows, chosen[1]) if distribution_of(rows[0]) > 0
   refused = [] of String
   rows.each do |row|
     if suspend && state.carries?(row)
@@ -146,13 +150,18 @@ def shift_chosen(state : State) : Nil
   nil
 end
 
-# Asks Windows about the process whose details are open, once, and about the
-# sockets and the windows once a sample while they are shown or looked for;
-# about the services and the file looked for now and then.
-def describe(state : State) : Nil
+# Asks about the process whose details are open, once, and about the sockets
+# and the windows once a sample while they are shown or looked for; about the
+# services and the file looked for now and then. Linux answers later.
+def describe(state : State, linux : Shells) : Nil
   row = state.undescribed
-  state.describe(row, process_details(row.pid, row.started)) if row.is_a?(ProcessRow)
-  state.connect(sockets) if state.unconnected?
+  if state.inside.nil?
+    state.describe(row, process_details(row.pid, row.started)) if row.is_a?(ProcessRow)
+    state.connect(sockets) if state.unconnected?
+  else
+    linux.ask_about(row) if row.is_a?(ProcessRow)
+    linux.ask_ports if state.unconnected?
+  end
   state.see(windows) if state.unseen?
   state.serve(services) if state.unserved?
   path = state.unheld
@@ -166,18 +175,38 @@ def describe(state : State) : Nil
   nil
 end
 
+# Looks into Linux while the person does, and passes on what it answered.
+# Answers whether that was anything.
+def attend(linux : Shells, state : State) : Bool
+  if state.inside.nil?
+    linux.close
+    return false
+  end
+  linux.open
+  return false unless linux.hear
+  state.look_into(linux.inside)
+  found = linux.take_sockets
+  state.connect(found[0], found[1]) unless found.nil?
+  about = linux.take_about
+  state.describe(about.row, ProcessDetails.new(about.folder, "", about.user)) unless about.nil?
+  outcome = linux.take_outcome
+  state.conclude(outcome) unless outcome.nil?
+  true
+end
+
 def once(columns : Int32, rows : Int32) : Nil
   sampler = Sampler.new(Process.executable || "")
   state = start(sampler)
   sleep 500
   refresh(sampler, state, true)
-  describe(state)
+  describe(state, Shells.new(1))
   frame(state, columns, rows).each { |line| puts line }
 end
 
 def watch(sampler : Sampler, state : State) : Nil
   screen = Screen.new
   size = Terminal.size
+  linux = Shells.new(state.snapshot.cores.size)
   keys = Channel(KeyEvent).new(1)
   # The reader waits to be told before it reads again: a console read that
   # has begun cannot be taken back, and one left behind would hold the exit
@@ -200,20 +229,25 @@ def watch(sampler : Sampler, state : State) : Nil
     stale = true
     second = true
     while running
-      if stale
+      stale = true if attend(linux, state)
+      # What processes do is known from the second time they are listed.
+      due = now_ms + 300 if linux.take_first? && due > now_ms + 300
+      describe(state, linux) if stale
+      # A frame with what Linux is about to answer, not two.
+      if stale && !linux.soon?
         rows, columns = size
-        describe(state)
         screen.draw(frame(state, columns, rows))
         stale = false
       end
       wait = due - now_ms
       wait = 0_i64 if wait < 0_i64
       wait = RESIZE_CHECK.to_i64 if wait > RESIZE_CHECK.to_i64
+      wait = linux.pace(wait)
       select
       when key = keys.receive
         if key.is_a?(KeyEvent) && !key.none? && state.press(key)
           # Soon enough to see it gone, whatever the interval.
-          due = now_ms + 250 if end_confirmed(sampler, state) || halt_chosen(state)
+          due = now_ms + 250 if end_confirmed(sampler, state, linux) || halt_chosen(state, linux)
           shift_chosen(state)
           stale = true
           more.send(true)
@@ -223,6 +257,7 @@ def watch(sampler : Sampler, state : State) : Nil
       when timeout(wait.to_i32)
       end
       if now_ms >= due
+        linux.ask unless state.paused
         second = false if refresh(sampler, state, second)
         tidy
         stale = true
@@ -237,6 +272,7 @@ def watch(sampler : Sampler, state : State) : Nil
     end
     more.close
   end
+  linux.close
 end
 
 def run : Nil

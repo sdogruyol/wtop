@@ -10,6 +10,7 @@ import std/text
 import std/time::{Location}
 import wtop/counters::{GpuInfo}
 import wtop/drawing::*
+import wtop/linux::{Command, Inside, LinuxMemory, RELAY, distribution_of}
 import wtop/monitor::{Grouping, Heading, Line, Part, Place, Plot, State, SortKey, called, plight}
 import wtop/past::{Event, span_text}
 import wtop/sampling::{DiskRow, ProcessRow, Snapshot}
@@ -27,6 +28,7 @@ SIDE_FROM = 84
 # fewest left to the processes.
 DETAILS_HEIGHT = 8
 SOCKETS_HEIGHT = 2
+LINUX_HEIGHT   = 8
 LEAST_TABLE    = 7
 
 KEYS = [
@@ -38,8 +40,7 @@ KEYS = [
   {"e  Tab", "processes as a tree, fold a branch"},
   {"f  /", "find by name, window, service, pid, :port, C:\\file"},
   {"Enter", "details of the process"},
-  {"x  Delete", "end it, after asking"},
-  {"X", "end it and all it started"},
+  {"x  X", "end it, or it and all it started, after asking"},
   {"s", "suspend it, or let it go on"},
   {"<  >", "lower or raise its priority"},
   {"[ ]  { }", "go back and forward in time, by a minute"},
@@ -48,6 +49,7 @@ KEYS = [
   {"z  Z", "see more or less time in the graphs"},
   {"Space", "hold the picture still"},
   {"a", "what started and ended"},
+  {"l", "what runs inside Linux, in WSL"},
   {"+ -", "sample less or more often"},
   {"1 2 3 4 5", "hide or show a panel"},
   {"T", "another theme"},
@@ -387,7 +389,7 @@ struct Column
   end
 end
 
-# The columns that fit, a space between two. The name has what is left.
+# The columns that fit, a space between two.
 def table_columns(inner : Int32, gpu : Bool, net : Bool, sort : SortKey) : Array(Column)
   columns = [Column.new(SortKey::Pid, "PID", 6), Column.new(SortKey::Name, "Name", 0)]
   columns << Column.new(nil, "", 6) if inner >= 66
@@ -398,9 +400,25 @@ def table_columns(inner : Int32, gpu : Bool, net : Bool, sort : SortKey) : Array
   columns << Column.new(SortKey::Net, "Net", 6) if sort == SortKey::Net || (net && inner >= 76)
   columns << Column.new(SortKey::Gpu, "GPU%", 6) if gpu && inner >= 72
   columns << Column.new(SortKey::Cpu, "CPU%", 6)
+  with_name(columns, inner)
+end
+
+# The name has what the others leave of *inner*.
+def with_name(columns : Array(Column), inner : Int32) : Array(Column)
   taken = columns.size - 1
   columns.each { |column| taken += column.width }
   columns.map { |column| column.key == SortKey::Name ? Column.new(column.key, column.title, inner - taken) : column }
+end
+
+# The same of processes of Linux; with several distributions it is said in
+# which each is.
+def linux_columns(inner : Int32, inside : Inside) : Array(Column)
+  columns = [Column.new(SortKey::Pid, "PID", 7), Column.new(SortKey::Name, "Name", 0)]
+  columns << Column.new(nil, "Distribution", 14) if inside.running.size > 1
+  columns << Column.new(SortKey::Threads, "Thr", 5) if inner >= 58
+  columns << Column.new(SortKey::Memory, "Memory", 9)
+  columns << Column.new(SortKey::Cpu, "CPU%", 6)
+  with_name(columns, inner)
 end
 
 # The table, under the details when they are open. *left* and *top* are
@@ -408,6 +426,12 @@ end
 def processes(state : State, width : Int32, height : Int32, left : Int32, top : Int32) : Array(String)
   return event_panel(state, width, height) if state.reviewing
   subject = state.subject
+  if subject.is_a?(ProcessRow) && distribution_of(subject) > 0
+    return process_panel(state, width, height, left, top) if height < LINUX_HEIGHT + LEAST_TABLE
+    lines = linux_details(state, subject, width)
+    process_panel(state, width, height - LINUX_HEIGHT, left, top + LINUX_HEIGHT).each { |line| lines << line }
+    return lines
+  end
   if subject.is_a?(ProcessRow) && height >= DETAILS_HEIGHT + LEAST_TABLE
     tall = DETAILS_HEIGHT
     tall += SOCKETS_HEIGHT if height >= DETAILS_HEIGHT + SOCKETS_HEIGHT + LEAST_TABLE
@@ -420,7 +444,14 @@ end
 
 def process_panel(state : State, width : Int32, height : Int32, left : Int32, top : Int32) : Array(String)
   inner = width - 2
-  columns = table_columns(inner, !state.snapshot.gpus.empty?, state.counts_traffic?, state.sort)
+  inside = state.inside
+  lines = [] of String
+  if inside.is_a?(Inside)
+    columns = linux_columns(inner, inside)
+    lines << memory_line(inside, inner)
+  else
+    columns = table_columns(inner, !state.snapshot.gpus.empty?, state.counts_traffic?, state.sort)
+  end
 
   headings = [] of Heading
   titles = [] of String
@@ -436,26 +467,57 @@ def process_panel(state : State, width : Int32, height : Int32, left : Int32, to
     titles << paint(title, key == state.sort ? Palette.text : Palette.dim, true)
     at += column.width + 1
   end
-  # The border and the headings come before the first line.
-  state.table_at(Place.new(left, top + 2, height - 3, headings))
+  lines << titles.join(" ")
+  # The border and these come before the first line.
+  state.table_at(Place.new(left, top + 1 + lines.size, height - 2 - lines.size, headings))
 
-  lines = [titles.join(" ")]
   index = state.offset
   while index < state.lines.size && index < state.offset + state.page
     line = process_line(state, state.lines[index], columns)
     lines << (index == state.cursor ? Palette.chosen(line) : line)
     index += 1
   end
-  lines << " " + paint(state.held_problem.empty? ? "nobody uses it" : state.held_problem, Palette.dim) if state.lines.empty? && !state.file.empty? && !state.editing
+  missing = missing_text(state)
+  lines << " " + paint(missing, Palette.dim) unless missing.empty?
   place = state.lines.empty? ? 0 : state.cursor + 1
   note = "#{place}/#{state.lines.size}"
   # Wherever in the table they are.
   frozen = 0
-  state.snapshot.processes.each { |row| frozen += 1 if row.frozen && !row.suspended }
+  state.snapshot.processes.each { |row| frozen += 1 if row.frozen && !row.suspended } if inside.nil?
   note = "#{frozen} frozen ─ #{note}" if frozen > 0
   # Said by the processor's panel otherwise.
   note = "#{ago(state)} ─ #{note}" if state.paused && !state.shows?(Part::Cpu)
   panel(table_title(state), note, lines, width, height, Palette.processes)
+end
+
+# What is not in the table, or why nothing is, or "".
+def missing_text(state : State) : String
+  inside = state.inside
+  if inside.is_a?(Inside)
+    return inside.problem.empty? ? "asking Linux" : inside.problem if inside.rows.empty?
+    ports = state.unknown_ports
+    return "" if ports.empty?
+    where = ports.size == 1 ? "is open in a process of another user" : "are open in processes of other users"
+    return "#{ports.map { |port| ":#{port}" }.join(" ")} #{where}; only root is told which"
+  end
+  return "" if !state.lines.empty? || state.file.empty? || state.editing
+  state.held_problem.empty? ? "nobody uses it" : state.held_problem
+end
+
+# Where the memory of Linux went. Windows shows all but what is free as that
+# of one process.
+def memory_line(inside : Inside, width : Int32) : String
+  memory = inside.memory
+  return "" unless memory.is_a?(LinuxMemory)
+  parts = [{"programs", memory.programs}, {"file cache", memory.cache}, {"kernel", memory.kernel}]
+  parts << {"swapped out", memory.swapped} if memory.swapped > 0_u64
+  parts << {"free", memory.free}
+  until parts.empty?
+    line = " " + parts.map { |part| paint(part[0], Palette.dim) + " " + size_text(part[1]) }.join("   ")
+    return line if width_of(line) <= width
+    parts = parts[0, parts.size - 1]
+  end
+  ""
 end
 
 # What started and ended, the last on top.
@@ -494,6 +556,11 @@ def table_title(state : State) : String
           in Grouping::Program then "programs"
           in Grouping::Tree    then "process tree"
           end
+  inside = state.inside
+  if inside.is_a?(Inside)
+    running = inside.running
+    title += " in #{running.size == 1 ? inside.name_of(running[0]) : "Linux"}"
+  end
   return title if state.filter.empty?
   state.file.empty? ? "#{title} ─ filter: #{plain(state.filter)}" : "using #{plain(state.file)}"
 end
@@ -503,8 +570,8 @@ def process_line(state : State, line : Line, columns : Array(Column)) : String
   cells = columns.map do |column|
     width = column.width
     case column.key
-    in Nil              then little_graph(state.trail(line, width * 2), width)
-    in SortKey::Pid     then paint(right(line.count > 1 && state.grouping == Grouping::Program ? "" : row.pid.to_s, width), Palette.dim)
+    in Nil              then state.inside.nil? ? little_graph(state.trail(line, width * 2), width) : paint(fit(state.distribution_name(row), width), Palette.dim)
+    in SortKey::Pid     then paint(right(line.count > 1 && state.grouping == Grouping::Program ? "" : row.number.to_s, width), Palette.dim)
     in SortKey::Name    then name_cell(state, line, width)
     in SortKey::Threads then paint(right(row.threads.to_s, width), Palette.dim)
     in SortKey::Memory  then right(size_text(row.memory), width)
@@ -541,20 +608,35 @@ def name_cell(state : State, line : Line, width : Int32) : String
   halted = plight(line.row)
   halted = "  " + halted unless halted.empty?
   name = cut(plain(line.row.name), width - branch.size - count.size - halted.size)
-  # Looking for a port, the ports are what to see.
+  # Looking for a port, the ports are what to see, that one first. Those that
+  # are passed on from Linux are of programs that have nothing in common.
   if state.by_port?
     open = state.ports(line, true) + state.ports(line, false).reject { |port| state.ports(line, true).includes?(port) }
+    wanted = open.select { |port| state.wanted_port?(port) }
+    open = line.row.name == RELAY ? wanted : wanted + open.reject { |port| wanted.includes?(port) }
     count += "  " + cut(open.map { |port| ":#{port}" }.join(" "), width - branch.size - width_of(name) - halted.size - count.size - 2)
   end
-  # What a process with a name like svchost.exe is there for, or the window
-  # that is looked for.
-  room = width - branch.size - width_of(name) - halted.size - count.size - 2
-  if room >= 6 && !state.by_port?
-    titles = state.titles_found(line)
-    titles = state.services(line).map { |service| service.title } if titles.empty? && count.empty?
-    count += "  " + cut(plain(titles.join(", ")), room) unless titles.empty?
+  room = width - branch.size - width_of(name) - halted.size - width_of(count) - 2
+  if room >= 6
+    purpose = plain(purpose_of(state, line))
+    count += "  " + cut(purpose, room) unless purpose.empty?
   end
   fit(paint(branch, Palette.empty) + name + paint(halted, Palette.warning) + paint(count, Palette.dim), width)
+end
+
+# What there is to say of a process whose name does not tell what it is there
+# for: what it was told, the window that is looked for, its services.
+def purpose_of(state : State, line : Line) : String
+  row = line.row
+  unless state.inside.nil?
+    command = line.count > 1 ? nil : state.command_of(row)
+    return command.is_a?(Command) ? command.arguments : ""
+  end
+  return "enter: Linux" if state.door?(row)
+  return "" if state.by_port?
+  titles = state.titles_found(line)
+  titles = state.services(line).map { |service| service.title } if titles.empty? && line.count == 1
+  titles.join(", ")
 end
 
 # One row of graph as tall as the most it shows, and 4% at least.
@@ -597,6 +679,35 @@ def details_panel(state : State, row : ProcessRow, width : Int32, height : Int32
   history.each { |value| most = value if value > most }
   strokes(scaled(history, 4.0), inner, height - 2 - lines.size).each { |drawn| lines << paint(drawn, Palette.cpu) }
   panel("#{plain(row.name)} (#{row.pid})", "CPU peak #{percent(most)}%", lines, width, height, Palette.memory)
+end
+
+# Those of a process of Linux. What works where, and with whom it talks, is
+# told only to its owner, and root.
+def linux_details(state : State, row : ProcessRow, width : Int32) : Array(String)
+  details = state.details
+  inside = state.inside
+  command = state.command_of(row)
+  inner = width - 2
+  now = inside.is_a?(Inside) ? inside.time : 0_u64
+  parent = state.name_of(row.parent)
+  facts = ["running #{uptime_text(now > row.started ? (now - row.started) // 100_u64 : 0_u64)}"]
+  facts << "user #{plain(details.user)}" unless details.user.empty?
+  facts << "by #{plain(parent)} (#{row.parent & 0xFFFFFFFF_u64})" unless parent.empty?
+  # Until the answer is there nothing is said of what it may hold.
+  nothing = state.undescribed.nil? ? "only root is told" : ""
+  secret = details.path.empty?
+  line = Line.new(row)
+  current = state.current
+  line = current if current.is_a?(Line)
+  lines = [
+    fact("command", command.is_a?(Command) ? command.text : "", inner, "none, it is a part of Linux"),
+    fact("folder", details.path, inner, nothing),
+    fit(facts.join("  "), inner),
+    fit("#{row.threads} #{row.threads == 1 ? "thread" : "threads"}  #{size_text(row.memory)} of its own  CPU #{percent(row.cpu)}%", inner),
+    fact("ports", ports_text(state, line), inner, secret ? nothing : "none open"),
+    fact("talks to", peers_text(state, line), inner, secret ? nothing : "nobody"),
+  ]
+  panel("#{plain(row.name)} (#{row.number})", plain(state.distribution_name(row)), lines, width, LINUX_HEIGHT, Palette.memory)
 end
 
 # The number as Windows has it, and the name of its class where it is one's.
@@ -646,7 +757,7 @@ def footer(state : State, width : Int32) : String
     verb = state.suspending ? "suspend" : "end"
     them = doomed.size == 1 ? "it" : "them"
     keys = " y #{verb} #{them}, any other key #{state.suspending ? "lets #{them} run" : "keeps #{them}"} "
-    question = " #{verb.capitalize} #{plain(called(doomed, state.young))}?"
+    question = " #{verb.capitalize} #{plain(called(doomed, state.young))}#{state.forcing && !state.suspending ? " by force" : ""}?"
     return paint(fit(question, width - keys.size), Palette.warning, true) + paint(keys, Palette.dim)
   end
   return paint(fit(" " + plain(state.notice), width), Palette.warning) unless state.notice.empty?
@@ -659,6 +770,12 @@ def keys_line(state : State, width : Int32) : String
                [{"enter", state.file.empty? ? "keep" : "who uses it"}, {"esc", "clear"}]
              elsif state.reviewing
                [{"a", "back to the processes"}, {"↑↓", "scroll"}, {"[ ]", "back, forward in time"}, {"q", "quit"}]
+             elsif !state.inside.nil?
+               [
+                 {"l", "back to Windows"}, {"↑↓", "select"}, {"←→", "sort"}, {"enter", "details"},
+                 {"f", "filter"}, {"g", "programs"}, {"e", "tree"}, {"x", "end"},
+                 state.paused ? {"space", "go on"} : {"q", "quit"},
+               ]
              elsif state.paused
                [{"[ ]", "back, forward"}, {"{ }", "a minute"}, {"space", "return to now"}, {"z", "more time"}, {"↑↓", "select"}, {"enter", "details"}, {"q", "quit"}]
              else
@@ -669,6 +786,7 @@ def keys_line(state : State, width : Int32) : String
                  {"a", "started, ended"},
                ]
              end
+  bindings << {"l", "Linux"} if bindings.size > 9 && state.linux?
   while !bindings.empty?
     line = " " + bindings.map { |binding| paint(binding[0], Palette.text, true) + " " + paint(binding[1], Palette.dim) }.join(paint(" • ", Palette.empty))
     return fit(line, width) if width_of(line) <= width

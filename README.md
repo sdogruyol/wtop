@@ -42,6 +42,7 @@ Delete `%LOCALAPPDATA%\Programs\wtop` and `%APPDATA%\wtop`, and take the first o
 - 🔒 **Find who is using a file.** Paste its path, and end what holds it.
 - 🌐 **See who is using the network.** Every process has its own traffic, on Windows 11 24H2 and later.
 - 🔌 **Find who has a port open.** Type `:3000` and there it is.
+- 🐧 **Look inside WSL.** `l` shows the Linux programs that Windows calls `vmmemWSL`.
 - 📈 **Find what leaks.** Sort by how much memory grew.
 - 🏷️ **Know your `svchost.exe`.** Each is shown with the services it runs, and found by them.
 - 🎮 **Every GPU.** AMD, Intel and NVIDIA, integrated or on a card, one or several.
@@ -74,6 +75,17 @@ Press `f` and type `:3000`. `Enter` shows the rest: where the program is, how it
 it is connected to. A `:` alone lists everything with an open port.
 
 <img src="docs/shots/port.png" width="820" alt="The table filtered by port 3000, with the details of node.exe above it">
+
+### Why does vmmemWSL have 14 GB?
+
+To Windows, all of WSL is a single process. Press `l`, or `Enter` on it, and there are the Linux
+processes, to sort, search, show as a tree and end like the others. The first line tells where the
+memory went. Often most of it is files Linux keeps in case they are read again, which it gives up when
+one of its programs needs the room.
+
+<img src="docs/shots/linux.png" width="820" alt="The processes in Ubuntu sorted by memory, and above them where it went: programs 5.2 GiB, file cache 8.5 GiB, kernel 714 MiB">
+
+A port that is open in Linux belongs to `wslrelay.exe` in Windows. `Enter` there tells whose it is.
 
 ### "The file is open in another program"
 
@@ -110,6 +122,7 @@ Press `?` in wtop to see them all. These are enough to start:
 | `b`, or a click on the graph | go back to the busiest moment, or to any peak |
 | `w` | sort by who uses the network most |
 | `a` | what started and ended |
+| `l` | what runs inside WSL |
 | `x` / `X` | end the process / and all it started, after asking |
 | `q` | quit |
 
@@ -129,6 +142,7 @@ Press `?` in wtop to see them all. These are enough to start:
 | `f` or `/` | filter by name, window title, service or pid, by open port as `:8080`, by a file in use as `C:\file`, or by `frozen`; `Enter` keeps it, `Esc` clears it |
 | `g` | one line for each program |
 | `e` | the processes as a tree; `Tab` folds a branch, or opens it |
+| `l`, or `Enter` on `vmmemWSL` | the processes inside WSL; `l` or `Esc` goes back |
 | **Travel in time** | |
 | a click on the graph | what made that peak |
 | `b` | the busiest moment: of memory or the GPU when sorted by it, of the CPU otherwise |
@@ -195,6 +209,13 @@ Two readings depend on your hardware:
   wtop asks their library for that at the start, and ends.
 - The network is the sum of the hardware adapters; a VPN's traffic is counted on the adapter that
   carries it.
+- WSL is asked by a shell in each distribution that runs, as its default user and only while you look
+  inside: Linux does not go to sleep meanwhile. No distribution is started for it.
+- The memory of a Linux process is what it shares with no other, and its CPU a share of the whole
+  machine too. Its traffic, I/O and GPU load are not shown, and what ran in Linux is not kept: going back
+  in time shows Windows again.
+- A Linux process is first asked to end. If it does not, a second `x` ends it by force. Processes of
+  another user, such as root, cannot be ended, and Linux does not tell which ports are theirs.
 
 </details>
 

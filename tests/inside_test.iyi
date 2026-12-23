@@ -1,0 +1,367 @@
+module tests/inside_test
+
+import itui/src/tui::{Ansi, KeyEvent}
+import wtop/linux::{Command, Inside, LinuxMemory, Outcome, pid_in}
+import wtop/monitor::{State, SortKey}
+import wtop/sampling::{DiskRow, NetworkRow, ProcessRow, Snapshot}
+import wtop/sockets::{Socket}
+import wtop/view::{frame}
+import wtop/width::{width_of}
+import wtop/winapi::{MemoryInfo, ProcessDetails}
+import wtop/counters::{GpuInfo}
+
+GIB = 1_u64 << 30
+MIB = 1_u64 << 20
+
+def row(pid : Int32, name : String, cpu : Float64, memory : Int32, parent : Int32 = 0, started : Int32 = 0) : ProcessRow
+  ProcessRow.new(pid.to_u64, name, 3, cpu, memory.to_u64 * MIB, started.to_u64, parent: parent.to_u64)
+end
+
+def snapshot(at : Int32 = 0, wsl : Bool = true) : Snapshot
+  rows = [row(10, "explorer.exe", 1.0, 100), row(20, "wslrelay.exe", 0.0, 2)]
+  rows << row(30, "vmmemWSL", 9.0, 11000) if wsl
+  drives = [] of DiskRow
+  gpus = [] of GpuInfo
+  Snapshot.new(
+    time: (3600 + at).to_u64 * 10_000_000_u64, uptime: 0_u64, cpu: 5.0, mhz: 3500, cores: [5.0, 5.0],
+    memory: MemoryInfo.new(GIB * 16_u64, GIB, GIB, GIB, GIB), processes: rows, disks: drives,
+    network: NetworkRow.new("Ethernet", 0.0, 0.0), gpus: gpus
+  )
+end
+
+def penguin(pid : Int32, name : String, cpu : Float64, memory : Int32, parent : Int32 = 0, started : Int32 = 0, distribution : Int32 = 1, suspended : Bool = false) : ProcessRow
+  ProcessRow.new(
+    pid: pid_in(distribution, pid.to_u64), name: name, threads: 1, cpu: cpu, memory: memory.to_u64 * MIB, started: started.to_u64,
+    parent: pid_in(distribution, parent.to_u64), suspended: suspended
+  )
+end
+
+def penguins : Array(ProcessRow)
+  [
+    penguin(1, "systemd", 0.0, 3, 0, 1), penguin(41, "bash", 0.0, 5, 1, 200), penguin(42, "node", 3.0, 900, 41, 300),
+    penguin(43, "node", 1.0, 100, 42, 400), penguin(44, "postgres", 2.0, 300, 1, 150, 1, true),
+  ]
+end
+
+def inside(rows : Array(ProcessRow) = penguins, running : Array(Int32) = [1], problem : String = "") : Inside
+  commands = Hash(UInt64, Command).new
+  commands[pid_in(1, 42_u64)] = Command.new("/usr/bin/node", "server.js --port 3000")
+  memory = LinuxMemory.new(GIB * 24_u64, GIB * 12_u64, GIB * 2_u64, GIB * 9_u64, MIB * 10_u64)
+  Inside.new(rows, commands, ["Ubuntu-24.04", "Debian"], running, memory, 90_000_u64, problem)
+end
+
+# A state that looks into Linux, after *keys* in Windows.
+def dived(keys : String = "") : State
+  state = State.new(snapshot, "CPU")
+  frame(state, 120, 40)
+  type(state, keys + "l")
+  assert state.inside.is_a?(Inside)
+  state.look_into(inside)
+  state
+end
+
+def type(state : State, keys : String) : Nil
+  KeyEvent.parse_all(keys).each { |key| state.press(key) }
+end
+
+def names(state : State) : Array(String)
+  state.lines.map { |line| line.row.name }
+end
+
+def text(state : State, columns : Int32 = 120, rows : Int32 = 40) : String
+  lines = frame(state, columns, rows)
+  assert_eq rows, lines.size
+  lines.each { |line| assert_eq columns, width_of(line), Ansi.strip(line) }
+  lines.map { |line| Ansi.strip(line) }.join("\n")
+end
+
+test "l looks into Linux, and back at what was there before" do
+  state = State.new(snapshot, "CPU")
+  type(state, "fvmmem\rl")
+  assert text(state).includes?("asking Linux")
+  state.look_into(inside)
+  assert_eq ["node", "postgres", "node", "systemd", "bash"], names(state)
+  shown = text(state)
+  assert shown.includes?("─ processes in Ubuntu-24.04 ")
+  assert shown.includes?(" programs 2.0 GiB   file cache 9.0 GiB   kernel 1.0 GiB   swapped out 10 MiB")
+  assert text(state, 160).includes?("kernel 1.0 GiB   swapped out 10 MiB   free 12.0 GiB")
+  assert shown.includes?("     42 node  server.js --port 3000")
+  assert shown.includes?("     44 postgres  suspended")
+  type(state, "l")
+  assert state.inside.nil?
+  assert_eq "vmmem", state.filter
+  assert_eq ["vmmemWSL"], names(state)
+  # With Caps Lock on, too.
+  type(state, "L")
+  assert state.inside.is_a?(Inside)
+  type(state, "L")
+  # What is told late is about nothing on the screen.
+  state.look_into(inside)
+  assert_eq ["vmmemWSL"], names(state)
+end
+
+test "Enter looks into what holds Linux, and opens the details of the others" do
+  state = State.new(snapshot, "CPU")
+  assert text(state).includes?("vmmemWSL  enter: Linux")
+  type(state, "\r")
+  assert state.inside.is_a?(Inside) && !state.detailing
+  type(state, "\e")
+  assert state.inside.nil?
+  type(state, "j\r")
+  assert state.inside.nil? && state.detailing
+  type(state, "\r")
+  # What was in it then is not known.
+  type(state, "k ")
+  assert !text(state).includes?("enter: Linux")
+  type(state, "\r")
+  assert state.inside.nil? && state.detailing
+end
+
+test "without WSL there is nothing to look into" do
+  state = State.new(snapshot(0, false), "CPU")
+  type(state, "l")
+  assert state.inside.nil?
+  assert_eq "WSL is not running", state.notice
+  assert !text(state, 220).includes?("l Linux")
+  assert text(State.new(snapshot, "CPU"), 220).includes?("l Linux")
+end
+
+test "Linux is sorted by what it tells, and by memory otherwise" do
+  state = dived("d")
+  assert state.sort == SortKey::Memory
+  assert_eq ["node", "postgres", "node", "bash", "systemd"], names(state)
+  type(state, "w")
+  assert_eq "Linux is not asked for its network", state.notice
+  assert state.sort == SortKey::Memory
+  type(state, "\e[C")
+  assert state.sort == SortKey::Cpu
+  type(state, "\e[C")
+  assert state.sort == SortKey::Pid
+  type(state, "\e[D\e[D\e[D")
+  assert state.sort == SortKey::Threads
+  # The choice from before is still there for Windows.
+  state = dived("d")
+  type(state, "l")
+  assert state.sort == SortKey::Growth
+end
+
+test "Linux has its tree and its programs too" do
+  state = dived
+  type(state, "e")
+  shown = text(state)
+  assert shown.includes?("      1 systemd") && shown.includes?("     41 ├ bash") && shown.includes?("     42 │ └ node")
+  type(state, "g")
+  assert_eq ["node", "postgres", "systemd", "bash"], names(state)
+  assert text(state).includes?("node ×2")
+  # The same program in two distributions is two.
+  state.look_into(inside(penguins + [penguin(42, "node", 0.0, 1, 0, 0, 2)], [1, 2]))
+  shown = text(state)
+  assert shown.includes?("─ programs in Linux ") && shown.includes?("Distribution") && shown.includes?("Debian")
+  assert_eq ["node", "postgres", "systemd", "bash", "node"], names(state)
+end
+
+test "a process of Linux is found by name, pid, command line and port" do
+  state = dived
+  ["bash", "41"].each do |wanted|
+    type(state, "f#{wanted}\r")
+    assert_eq ["bash"], names(state), wanted
+    type(state, "\e")
+  end
+  type(state, "fserver.js\r")
+  assert_eq ["node"], names(state)
+  type(state, "\e")
+  type(state, "f:\r")
+  assert state.unconnected?
+  state.connect([Socket.new(pid_in(1, 42_u64), true, 3000, "")], [53, 631])
+  assert !state.unconnected?
+  assert_eq ["node"], names(state)
+  assert text(state).includes?("node  :3000  server.js")
+  assert text(state).includes?(":53 :631 are open in processes of other users; only root is told which")
+  type(state, "f53\r")
+  assert_eq 0, state.lines.size
+  assert text(state).includes?(":53 is open in a process of another user; only root is told which")
+end
+
+test "a port that is looked for in Windows is looked for in Linux" do
+  state = State.new(snapshot, "CPU")
+  type(state, "f:3000\r")
+  # Of the ports a process has open the one that is looked for is shown.
+  state.connect([Socket.new(20_u64, true, 631, ""), Socket.new(20_u64, true, 2222, ""), Socket.new(20_u64, true, 3000, "")])
+  assert text(state).includes?("wslrelay.exe  :3000  enter: Linux")
+  type(state, "\r")
+  assert state.inside.is_a?(Inside)
+  assert_eq ":3000", state.filter
+  state.look_into(inside)
+  # Of Windows nothing is known here.
+  assert state.unconnected? && state.lines.empty?
+  state.connect([Socket.new(pid_in(1, 42_u64), true, 3000, "")])
+  assert_eq ["node"], names(state)
+  type(state, "\e")
+  assert state.inside.nil?
+  assert_eq ":3000", state.filter
+  # Looked for by its name it is a process as any other.
+  type(state, "\e")
+  type(state, "fwslrelay\r")
+  assert !text(state).includes?("enter: Linux")
+  type(state, "\r")
+  assert state.inside.nil? && state.detailing
+end
+
+test "the details of a process of Linux tell what only its owner is told" do
+  state = dived
+  type(state, "\r")
+  row = state.undescribed
+  assert row.is_a?(ProcessRow)
+  assert !text(state).includes?("only root is told")
+  if row.is_a?(ProcessRow)
+    assert_eq pid_in(1, 42_u64), row.pid
+    state.describe(row, ProcessDetails.new("/home/me/app", "", "me"))
+    state.connect([Socket.new(row.pid, true, 3000, ""), Socket.new(row.pid, true, 3000, "1.2.3.4:443")])
+    shown = text(state)
+    ["─ node (42) ", "command  /usr/bin/node server.js --port 3000", "folder   /home/me/app", "running 00:14:57  user me  by bash (41)",
+     "1 thread  900 MiB of its own  CPU 3.0%", "ports    tcp 3000", "talks to 1: 1.2.3.4:443"].each { |line| assert shown.includes?(line), line }
+    state.describe(row, ProcessDetails.new("", "", "root"))
+    assert text(state).includes?("folder   only root is told")
+  end
+  type(state, "\e")
+  assert !state.detailing && state.inside.is_a?(Inside)
+end
+
+test "going back in time leaves Linux, holding still does not" do
+  state = State.new(snapshot, "CPU")
+  4.times { |i| state.update(snapshot(i + 1)) }
+  type(state, "l")
+  state.look_into(inside)
+  type(state, " ")
+  assert state.paused && state.inside.is_a?(Inside)
+  state.look_into(inside([penguin(7, "late", 0.0, 1)]))
+  assert_eq 5, state.lines.size
+  type(state, " ")
+  state.look_into(inside([penguin(7, "late", 0.0, 1)]))
+  assert_eq ["late"], names(state)
+  type(state, "[")
+  assert state.inside.nil? && state.paused
+  # Linux is always as it is now.
+  type(state, "l")
+  assert state.inside.is_a?(Inside) && !state.paused
+  ["b", "{"].each do |key|
+    type(state, key)
+    assert state.inside.nil?, key
+    type(state, "\e")
+    type(state, "l")
+  end
+end
+
+# The question at the foot of the screen, and what came of a signal.
+def foot(state : State) : String
+  lines = text(state).split('\n')
+  lines[lines.size - 1].strip
+end
+
+test "a process of Linux is asked to end, and only then ended by force" do
+  state = dived
+  type(state, "x")
+  assert foot(state).starts_with?("End node (42)?")
+  assert !state.forcing
+  type(state, "y")
+  confirmed = state.take_confirmed
+  assert !confirmed.nil?
+  rows = confirmed.nil? ? [] of ProcessRow : confirmed[0]
+  assert_eq [pid_in(1, 42_u64)], rows.map { |row| row.pid }
+  state.conclude(Outcome.new("TERM", rows, 0, ["sent", "there"]))
+  assert_eq "node (42) has not ended yet; x again ends it by force", foot(state)
+  type(state, "x")
+  assert state.forcing
+  assert foot(state).starts_with?("End node (42) by force?")
+  type(state, "y")
+  state.conclude(Outcome.new("KILL", rows, 0, ["sent", "done"]))
+  assert_eq "Ended node (42)", foot(state)
+  # Another process is asked again.
+  type(state, "jx")
+  assert !state.forcing
+end
+
+test "what a signal did not do is told" do
+  state = dived
+  one = [penguins[2]]
+  two = [penguins[2], penguins[3]]
+  told = [] of String
+  [
+    Outcome.new("TERM", one, 0, ["refused", "there"]), Outcome.new("TERM", one, 0, ["gone", "done"]),
+    Outcome.new("KILL", one, 0, ["sent", "there"]), Outcome.new("TERM", one, 0, [] of String),
+    Outcome.new("STOP", one, 0, ["sent", "there"]), Outcome.new("CONT", one, 0, ["sent", "there"]),
+    Outcome.new("STOP", one, 0, ["refused", "there"]), Outcome.new("TERM", two, 0, ["sent", "sent", "done", "done"]),
+    Outcome.new("TERM", two, 0, ["sent", "sent", "done", "there"]), Outcome.new("TERM", two, 1, ["sent", "refused", "done", "there"]),
+  ].each do |outcome|
+    state.conclude(outcome)
+    told << state.notice
+  end
+  assert_eq [
+    "node (42) was not ended: it runs as another user", "node (42) was not ended: it has already ended",
+    "node (42) has not ended yet, though by force", "node (42) was not ended: Linux did not say",
+    "Suspended node (42); s lets it go on", "Let node (42) go on",
+    "node (42) was not suspended: it runs as another user", "Ended all 2 processes of node",
+    "1 of 2 have not ended yet; x again ends them by force",
+    "Of node (42) and the 1 it started not all were ended, 1 refused, the first of them: it runs as another user",
+  ], told
+end
+
+test "X takes what a process of Linux started, and the first process stays" do
+  state = dived
+  type(state, "fbash\rX")
+  assert foot(state).starts_with?("End bash (41) and the 2 it started?")
+  type(state, "n\e")
+  type(state, "fsystemd\rx")
+  assert state.doomed.empty?
+  assert_eq "Ubuntu-24.04 cannot run without systemd", foot(state)
+  type(state, "s")
+  assert state.doomed.empty?
+  type(state, "\e")
+  type(state, "fbash\r<")
+  assert state.take_shifted.nil?
+  assert_eq "The priority of a process in Linux is not changed from here", foot(state)
+end
+
+test "a name in Linux cannot tell the terminal what to do" do
+  rude = penguin(50, "vi\e[2J\n", 1.0, 2000, 1, 500)
+  state = dived
+  commands = Hash(UInt64, Command).new
+  commands[rude.pid] = Command.new("vi\e]0;mine\a", "a\nb \e[2J")
+  state.look_into(Inside.new([rude], commands, ["Ubuntu-24.04"], [1], nil, 90_000_u64))
+  safe = -> do
+    lines = frame(state, 120, 40)
+    assert lines.none? { |line| line.includes?("\e[2J") || line.includes?("\e]") || line.includes?("\n") || line.includes?("\a") }
+    assert lines.any? { |line| Ansi.strip(line).includes?("vi?[2J?") }
+  end
+  safe.call
+  type(state, "\r")
+  state.describe(rude, ProcessDetails.new("/tmp/\e[2J", "", "me\n"))
+  safe.call
+  type(state, "x")
+  safe.call
+  type(state, "y")
+  state.take_confirmed
+  state.conclude(Outcome.new("TERM", [rude], 0, ["sent", "there"]))
+  assert state.notice.includes?("has not ended yet")
+  safe.call
+end
+
+test "why there is nothing to see of Linux is told" do
+  state = dived
+  state.look_into(inside([] of ProcessRow, [] of Int32, "no Linux distribution is running"))
+  assert text(state).includes?("no Linux distribution is running")
+end
+
+test "every frame of Linux is the terminal's size" do
+  [[1], [1, 2]].each do |running|
+    rows = penguins
+    60.times { |i| rows << penguin(1000 + i, i % 3 == 0 ? "微信🎮微信" : "a-rather-long-process-name-#{i}", 100.0, 900000, i == 0 ? 42 : 999 + i, 500 + i, running.size) }
+    ["", "e", "g", "\r", "g\r", "x", "f:", "f:\r", "fnode\r", "f", " ", "1", "2345", "12345\r", "a", "?", "n"].each do |keys|
+      state = dived
+      state.look_into(inside(rows, running))
+      type(state, keys)
+      state.connect([Socket.new(rows[5].pid, true, 3000, ""), Socket.new(rows[2].pid, false, 53, "")], [1, 2, 3, 4, 5]) if state.unconnected?
+      [{50, 14}, {80, 24}, {84, 24}, {100, 30}, {137, 41}, {240, 70}].each { |size| text(state, size[0], size[1]) }
+    end
+  end
+end

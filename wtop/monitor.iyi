@@ -6,6 +6,7 @@ import std/text
 import std/traits
 import wtop/desktop::{Window}
 import wtop/family::{offspring, older?}
+import wtop/linux::{Command, HOSTS, Inside, Outcome, RELAY, distribution_of, pid_in}
 import wtop/past::{Event, Past, span_text}
 import wtop/sampling::{Snapshot, ProcessRow}
 import wtop/services::{Service}
@@ -49,8 +50,12 @@ PARTS       = [Part::Cpu, Part::Memory, Part::Gpu, Part::Disks, Part::Network]
 PART_NAMES  = ["cpu", "memory", "gpu", "disks", "network"]
 SORT_KEYS   = [SortKey::Pid, SortKey::Name, SortKey::Threads, SortKey::Memory, SortKey::Growth, SortKey::Io, SortKey::Net, SortKey::Gpu, SortKey::Cpu]
 SORT_NAMES  = ["pid", "name", "threads", "memory", "growth", "io", "net", "gpu", "cpu"]
+SORT_TITLES = ["pids", "names", "threads", "memory", "memory growth", "I/O", "network", "GPU load", "CPU load"]
 GROUPINGS   = [Grouping::Flat, Grouping::Program, Grouping::Tree]
 GROUP_NAMES = ["flat", "program", "tree"]
+
+# What Linux tells of its processes.
+LINUX_KEYS = [SortKey::Pid, SortKey::Name, SortKey::Threads, SortKey::Memory, SortKey::Cpu]
 
 # The keys that do something while the list of what started and ended is
 # shown; the others are about a table that is not there.
@@ -103,7 +108,7 @@ end
 pub def called(rows : Array(ProcessRow), young : Int32) : String
   first = rows[0]
   old = rows.size - young
-  text = old == 1 ? "#{first.name} (#{first.pid})" : "all #{old} processes of #{first.name}"
+  text = old == 1 ? "#{first.name} (#{first.number})" : "all #{old} processes of #{first.name}"
   young == 0 ? text : "#{text} and the #{young} #{old == 1 ? "it" : "they"} started"
 end
 
@@ -157,7 +162,7 @@ pub class State
   @own : UInt64
   # The table's lines, sorted and filtered.
   getter lines : Array(Line)
-  getter sort : SortKey
+  @sort : SortKey
   getter ascending : Bool
   getter grouping : Grouping
   getter filter : String
@@ -180,6 +185,10 @@ pub class State
   getter doomed : Array(ProcessRow)
   getter young : Int32
   getter suspending : Bool
+  # Whether by force: processes of Linux may take their time to end, or not do
+  # it at all. When each such one started, by its pid.
+  getter forcing : Bool
+  @lingering : Hash(UInt64, UInt64)
   # What came of it, until the next key.
   getter notice : String
   @confirmed : {Array(ProcessRow), Int32}?
@@ -221,6 +230,12 @@ pub class State
   # The processes whose branch of the tree is folded: when each started, by
   # its pid.
   @folded : Hash(UInt64, UInt64)
+  # What runs inside Linux while that is looked at, and nil otherwise; the
+  # filter and what the cursor was on before.
+  getter inside : Inside?
+  @outside : {String, ProcessRow?}
+  # The ports that are open in processes of Linux it does not tell of.
+  @unknown : Array(Int32)
 
   def initialize(snapshot : Snapshot, @cpu_name : String, @own : UInt64 = 0_u64)
     @lines = [] of Line
@@ -240,6 +255,8 @@ pub class State
     @doomed = [] of ProcessRow
     @young = 0
     @suspending = false
+    @forcing = false
+    @lingering = Hash(UInt64, UInt64).new
     @halted = nil
     @notice = ""
     @confirmed = nil
@@ -268,6 +285,9 @@ pub class State
     @held_problem = ""
     @hidden = [] of Part
     @folded = Hash(UInt64, UInt64).new
+    @inside = nil
+    @outside = {"", nil}
+    @unknown = [] of Int32
     arrange
   end
 
@@ -277,6 +297,16 @@ pub class State
 
   def page : Int32
     @place.page
+  end
+
+  # What the table is sorted by: Linux by memory if it does not tell what the
+  # person chose.
+  def sort : SortKey
+    known?(@sort) ? @sort : SortKey::Memory
+  end
+
+  private def known?(key : SortKey) : Bool
+    @inside.nil? || LINUX_KEYS.includes?(key)
   end
 
   # The sample on the screen.
@@ -345,7 +375,8 @@ pub class State
   end
 
   private def of_line?(line : Line, row : ProcessRow) : Bool
-    @grouping == Grouping::Program ? row.name == line.row.name : row.same?(line.row)
+    return row.same?(line.row) unless @grouping == Grouping::Program
+    row.name == line.row.name && distribution_of(row) == distribution_of(line.row)
   end
 
   # The past begins with this sample instead: the first had nothing to compare
@@ -372,8 +403,10 @@ pub class State
     nil
   end
 
-  # Puts sample *number* on the screen, or the last from now on.
-  private def look(number : Int32?) : Nil
+  # Puts sample *number* on the screen, or the last from now on. What ran
+  # inside Linux then is not kept, but it can be held *still*.
+  private def look(number : Int32?, still : Bool = false) : Nil
+    surface unless number.nil? || still
     @edge = @past.newest if @at.nil?
     @at = number
     @past.hold(number.is_a?(Int32) ? number : -1)
@@ -433,8 +466,9 @@ pub class State
     (@detailing || by_port?) && @sockets_at != @past.last.time
   end
 
-  def connect(list : Array(Socket)) : Nil
+  def connect(list : Array(Socket), unknown : Array(Int32) = [] of Int32) : Nil
     @sockets_at = @past.last.time
+    @unknown = unknown
     @sockets = Hash(UInt64, Array(Socket)).new
     list.each do |socket|
       mine = @sockets[socket.pid]?
@@ -480,8 +514,19 @@ pub class State
   end
 
   private def at_port?(row : ProcessRow) : Bool
+    sockets_of(row).any? { |socket| socket.open? && wanted_port?(socket.port) }
+  end
+
+  # Whether the filter is about this port.
+  def wanted_port?(port : Int32) : Bool
     wanted = @filter[1, @filter.bytesize - 1].strip
-    sockets_of(row).any? { |socket| socket.open? && (wanted.empty? || socket.port.to_s == wanted) }
+    wanted.empty? || port.to_s == wanted
+  end
+
+  # Of the ports the filter is about those that are open, but in a process
+  # Linux does not tell of.
+  def unknown_ports : Array(Int32)
+    by_port? ? @unknown.select { |port| wanted_port?(port) } : [] of Int32
   end
 
   def shows?(part : Part) : Bool
@@ -528,7 +573,7 @@ pub class State
   # Whether the windows are to be asked for: a title may be looked for, or
   # shown with the details. Those of the past are not kept.
   def unseen? : Bool
-    (@detailing || (!@filter.empty? && !by_port? && file.empty?)) && @titles_at != @past.last.time
+    @inside.nil? && (@detailing || (!@filter.empty? && !by_port? && file.empty?)) && @titles_at != @past.last.time
   end
 
   def see(list : Array(Window)) : Nil
@@ -566,6 +611,7 @@ pub class State
   # The file or folder the filter names, "C:\\a.txt", or "". Explorer copies
   # a path with quotes around it.
   def file : String
+    return "" unless @inside.nil?
     text = @filter.strip
     text = text[1, text.bytesize - 1] if text.starts_with?("\"")
     text = text[0, text.bytesize - 1] if text.ends_with?("\"")
@@ -589,10 +635,79 @@ pub class State
     arrange
   end
 
-  # The name of process *pid* in the sample on the screen, or "".
+  # The name of process *pid* on the screen, or "".
   def name_of(pid : UInt64) : String
-    found = snapshot.processes.find { |row| row.pid == pid }
+    found = listed.find { |row| row.pid == pid }
     found.is_a?(ProcessRow) ? found.name : ""
+  end
+
+  # Whether Linux runs, and so can be looked into.
+  def linux? : Bool
+    @past.last.processes.any? { |row| HOSTS.includes?(row.name) }
+  end
+
+  # Whether to look closer at a process is to look inside Linux: it holds
+  # that, or passes on the port that is looked for. What was there in the past
+  # is not known.
+  def door?(row : ProcessRow) : Bool
+    @inside.nil? && !paused && (HOSTS.includes?(row.name) || (row.name == RELAY && by_port?))
+  end
+
+  # Told what runs inside Linux now, which a picture held still does not show.
+  def look_into(inside : Inside) : Nil
+    held = @inside
+    return if held.nil? || (paused && !held.rows.empty?)
+    @inside = inside
+    arrange
+  end
+
+  # How a process of Linux was started, if that is known.
+  def command_of(row : ProcessRow) : Command?
+    inside = @inside
+    inside.is_a?(Inside) ? inside.commands[row.pid]? : nil
+  end
+
+  # The name of the distribution a process is in, or "".
+  def distribution_name(row : ProcessRow) : String
+    inside = @inside
+    inside.is_a?(Inside) ? inside.name_of(distribution_of(row)) : ""
+  end
+
+  # Told what came of a signal to processes of Linux.
+  def conclude(outcome : Outcome) : Nil
+    rows = outcome.rows
+    who = called(rows, outcome.young)
+    refused = [] of String
+    there = 0
+    rows.each_with_index do |row, i|
+      case outcome.word(i)
+      when "gone"    then refused << "it has already ended"
+      when "refused" then refused << "it runs as another user"
+      when ""        then refused << "Linux did not say"
+      when "there"
+        there += 1
+        @lingering[row.pid] = row.started if outcome.signal == "TERM"
+      end
+    end
+    them = rows.size == 1 ? "it" : "them"
+    done = case outcome.signal
+           when "STOP" then "Suspended #{who}; s lets #{them} go on"
+           when "CONT" then "Let #{who} go on"
+           else             "Ended #{who}"
+           end
+    verb = outcome.signal == "STOP" ? "suspended" : (outcome.signal == "CONT" ? "let go on" : "ended")
+    if refused.size == rows.size
+      @notice = "#{who} #{rows.size == 1 ? "was" : "were"} not #{verb}: #{refused[0]}"
+    elsif there > 0 && verb == "ended"
+      left = rows.size == 1 ? "#{who} has" : "#{there} of #{rows.size} have"
+      @notice = "#{left} not ended yet"
+      @notice += outcome.signal == "TERM" ? "; x again ends #{them} by force" : ", though by force"
+    elsif refused.empty?
+      @notice = done
+    else
+      @notice = "Of #{who} not all were #{verb}, #{refused.size} refused, the first of them: #{refused[0]}"
+    end
+    nil
   end
 
   # Whether it is known of any process what goes through its sockets.
@@ -735,6 +850,55 @@ pub class State
     nil
   end
 
+  # Looks into Linux, or back at Windows. A port is still looked for: what
+  # has it open there may be what passes it on from here.
+  private def dive : Nil
+    if !@inside.nil?
+      surface
+    elsif !linux?
+      @notice = "WSL is not running"
+    else
+      look(nil) if paused
+      @outside = {@filter, @followed}
+      @filter = "" unless by_port?
+      @inside = Inside.nothing
+      plunge
+      top
+      arrange
+    end
+    nil
+  end
+
+  private def surface : Nil
+    return if @inside.nil?
+    @inside = nil
+    @filter = @outside[0]
+    @followed = @outside[1]
+    plunge
+    arrange
+  end
+
+  # Nothing that was asked about is there on the other side.
+  private def plunge : Nil
+    @detailing = false
+    @lingering = Hash(UInt64, UInt64).new
+    @sockets = Hash(UInt64, Array(Socket)).new
+    @sockets_at = nil
+    @unknown = [] of Int32
+  end
+
+  # Opens the details of what is under the cursor, or closes them, or looks
+  # inside Linux if that is what they are.
+  private def unfold : Nil
+    line = current
+    if line.is_a?(Line) && door?(line.row) && !@detailing
+      dive
+    else
+      @detailing = !@detailing
+    end
+    nil
+  end
+
   private def command(text : String) : Bool
     case text
     when "q", "Q" then return false
@@ -756,6 +920,7 @@ pub class State
     when "x"      then ask(false)
     when "X"      then ask(true)
     when "s"      then halt
+    when "l", "L" then dive
     when "a"
       @reviewing = !@reviewing
       @event_offset = 0
@@ -793,8 +958,8 @@ pub class State
     when KeyKind::Home     then top
     when KeyKind::Delete   then ask(false)
     when KeyKind::Tab      then fold
-    when KeyKind::Enter    then @detailing = !@detailing
-    when KeyKind::Space    then look(paused ? nil : @past.newest)
+    when KeyKind::Enter    then unfold
+    when KeyKind::Space    then look(paused ? nil : @past.newest, true)
     when KeyKind::Escape   then leave
     end
     nil
@@ -804,10 +969,12 @@ pub class State
   private def leave : Nil
     if @detailing
       @detailing = false
-    elsif !@filter.empty?
+    elsif !@filter.empty? && (@inside.nil? || @filter != @outside[0])
       search("")
     elsif paused
       look(nil)
+    else
+      surface
     end
     nil
   end
@@ -902,14 +1069,15 @@ pub class State
     rows = line.members
     young = folded?(line) ? rows.size - 1 : 0
     # As of now: what is on the screen may be long ago.
-    started = whole ? offspring(rows, @past.last.processes) : [] of ProcessRow
+    started = whole ? offspring(rows, @inside.nil? ? @past.last.processes : listed) : [] of ProcessRow
     young += started.size
     # A list of its own, not the line's.
     rows = rows + started
-    return if spared?(rows, young)
+    return if spared?(rows, young) || first?(rows)
     @doomed = rows
     @young = young
     @suspending = false
+    @forcing = rows.any? { |row| @lingering[row.pid]? == row.started }
     nil
   end
 
@@ -917,6 +1085,13 @@ pub class State
   private def spared?(rows : Array(ProcessRow), young : Int32) : Bool
     return false if young == 0 || !rows.any? { |row| row.pid == @own }
     @notice = "wtop is one of the processes #{rows[0].name} started, so they are not taken together"
+    true
+  end
+
+  # The first process of Linux started all the others.
+  private def first?(rows : Array(ProcessRow)) : Bool
+    return false if @inside.nil? || !rows.any? { |row| row.number == 1_u64 }
+    @notice = "#{distribution_name(rows[0])} cannot run without #{name_of(pid_in(distribution_of(rows[0]), 1_u64))}"
     true
   end
 
@@ -934,7 +1109,7 @@ pub class State
       @halted = {line.members, young, false}
     else
       rows = line.members.reject { |row| row.suspended }
-      return if spared?(rows, young)
+      return if spared?(rows, young) || first?(rows)
       @doomed = rows
       @young = young > rows.size - 1 ? rows.size - 1 : young
       @suspending = true
@@ -955,7 +1130,7 @@ pub class State
     if folded?(line)
       @folded.delete(row.pid)
     else
-      rows = snapshot.processes
+      rows = listed
       stem = offspring([row], rows).empty? ? rows.find { |other| other.pid == row.parent && older?(other, row) } : row
       return unless stem.is_a?(ProcessRow)
       @folded[stem.pid] = stem.started
@@ -971,7 +1146,12 @@ pub class State
 
   private def shift(up : Bool) : Nil
     line = current
-    @shifted = {line.members, up} if line.is_a?(Line)
+    return unless line.is_a?(Line)
+    if @inside.nil?
+      @shifted = {line.members, up}
+    else
+      @notice = "The priority of a process in Linux is not changed from here"
+    end
     nil
   end
 
@@ -1049,12 +1229,21 @@ pub class State
   end
 
   private def sort_by(step : Int32) : Nil
-    sort_on(SORT_KEYS[(@sort.value + step + SORT_KEYS.size) % SORT_KEYS.size])
+    key = sort
+    loop do
+      key = SORT_KEYS[(key.value + step + SORT_KEYS.size) % SORT_KEYS.size]
+      break if known?(key)
+    end
+    sort_on(key)
   end
 
   # A new column starts with what is worth seeing first: the most of a
   # number, the start of the alphabet.
   private def sort_on(key : SortKey) : Nil
+    if !known?(key)
+      @notice = "Linux is not asked for its #{SORT_TITLES[key.value]}"
+      return
+    end
     @sort = key
     @ascending = key == SortKey::Pid || key == SortKey::Name
     top
@@ -1066,8 +1255,14 @@ pub class State
     arrange
   end
 
+  # The processes the table is about.
+  private def listed : Array(ProcessRow)
+    inside = @inside
+    inside.is_a?(Inside) ? inside.rows : snapshot.processes
+  end
+
   private def arrange : Nil
-    rows = filtered(snapshot.processes)
+    rows = filtered(listed)
     lines = Array(Line).new(rows.size)
     if @grouping == Grouping::Program
       lines = programs(rows)
@@ -1089,14 +1284,22 @@ pub class State
     # Until it is asked who uses this file, nobody does.
     return rows.select { |row| path == @held && @holders.includes?(row.pid) } unless path.empty?
     rows.select do |row|
-      row.name.downcase.includes?(wanted) || row.pid.to_s.starts_with?(wanted) || plight(row).includes?(wanted) ||
-        titles_of(row).any? { |title| title.downcase.includes?(wanted) } ||
+      row.name.downcase.includes?(wanted) || row.number.to_s.starts_with?(wanted) || plight(row).includes?(wanted) ||
+        told_to?(row, wanted) || titles_of(row).any? { |title| title.downcase.includes?(wanted) } ||
         services_of(row).any? { |service| service.name.downcase.includes?(wanted) || service.title.downcase.includes?(wanted) }
     end
   end
 
+  # Whether *wanted* is in how a process of Linux was started, or where.
+  private def told_to?(row : ProcessRow, wanted : String) : Bool
+    command = command_of(row)
+    return true if command.is_a?(Command) && command.text.downcase.includes?(wanted)
+    distribution_name(row).downcase.includes?(wanted)
+  end
+
+  # What Linux had before is not kept, and so not by how much it grew.
   private def line_of(row : ProcessRow) : Line
-    growth = grown(row.memory, @past.first_memory(row))
+    growth = @inside.nil? ? grown(row.memory, @past.first_memory(row)) : 0_i64
     Line.new(row, nil, "", growth, measure(row, growth))
   end
 
@@ -1108,21 +1311,23 @@ pub class State
     members = Hash(String, Array(ProcessRow)).new
     names = [] of String
     rows.each do |row|
-      known = members[row.name]?
+      # The same program in two distributions is two.
+      name = @inside.nil? ? row.name : "#{row.name} #{distribution_of(row)}"
+      known = members[name]?
       if known.is_a?(Array(ProcessRow))
         known << row
       else
-        members[row.name] = [row]
-        names << row.name
+        members[name] = [row]
+        names << name
       end
     end
-    before = @past.first_programs
+    before = @inside.nil? ? @past.first_programs : Hash(String, UInt64).new
     lines = names.map do |name|
       mine = members[name]
       mine.sort_in_place { |a, b| b.memory > a.memory ? 1 : (b.memory < a.memory ? -1 : 0) } if mine.size > 1
       row = mine.size == 1 ? mine[0] : sum(mine)
       # What a program started since then has is growth too.
-      growth = grown(row.memory, before[name]? || 0_u64)
+      growth = @inside.nil? ? grown(row.memory, before[name]? || 0_u64) : 0_i64
       Line.new(row, mine.size == 1 ? nil : mine, "", growth, measure(row, growth))
     end
     order(lines)
@@ -1189,7 +1394,7 @@ pub class State
         roots << line
       end
     end
-    if @sort != SortKey::Pid && @sort != SortKey::Name
+    if sort != SortKey::Pid && sort != SortKey::Name
       roots.each_with_index { |line, i| roots[i] = weigh(children, line) }
     end
     order(roots)
@@ -1208,7 +1413,7 @@ pub class State
       child = weigh(children, child)
       mine[i] = child
       # What is not known of a process is less than nothing.
-      weight += child.weight if child.weight > 0.0 || @sort == SortKey::Growth
+      weight += child.weight if child.weight > 0.0 || sort == SortKey::Growth
     end
     Line.new(line.row, nil, "", line.growth, weight)
   end
@@ -1249,7 +1454,7 @@ pub class State
 
   private def order(lines : Array(Line)) : Nil
     sign = @ascending ? 1 : -1
-    if @sort == SortKey::Name
+    if sort == SortKey::Name
       names = lines.map { |line| line.row.name.downcase }
       places = Array(Int32).new(lines.size)
       lines.size.times { |i| places << i }
@@ -1268,7 +1473,7 @@ pub class State
   end
 
   private def measure(row : ProcessRow, growth : Int64) : Float64
-    case @sort
+    case sort
     in SortKey::Pid     then row.pid.to_f64
     in SortKey::Threads then row.threads.to_f64
     in SortKey::Memory  then row.memory.to_f64
