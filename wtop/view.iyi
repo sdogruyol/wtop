@@ -13,7 +13,7 @@ import wtop/drawing::*
 import wtop/linux::{Command, Inside, LinuxMemory, RELAY, distribution_of}
 import wtop/monitor::{Grouping, Heading, Line, Part, Place, Plot, State, SortKey, called, plight}
 import wtop/past::{Event, span_text}
-import wtop/sampling::{DiskRow, ProcessRow, Snapshot}
+import wtop/sampling::{ProcessRow, Snapshot}
 import wtop/themes::{THEMES}
 import wtop/width::{cut, fit, plain, right, width_of}
 import wtop/winapi::{Battery}
@@ -231,7 +231,7 @@ end
 # ---- beside the processes
 
 # Those shown: memory and the network first, the GPU and the disks where there
-# is room. The rows left over go to the two graphs, or to the last panel.
+# is room. The rows left over go to their graphs.
 def side_panels(state : State, width : Int32, height : Int32) : Array(String)
   snapshot = state.snapshot
   gpus = snapshot.gpus
@@ -244,23 +244,29 @@ def side_panels(state : State, width : Int32, height : Int32) : Array(String)
   drives = state.shows?(Part::Disks) && rest >= 3 && !snapshot.disks.empty? ? snapshot.disks.size + 2 : 0
   drives = rest if drives > rest
   rest -= drives
-  if memory > 0
-    extra = network == 0 ? rest : (rest >= 4 ? rest // 2 : 0)
-    memory += extra
-    rest -= extra
-  end
-  if network > 0
-    network += rest
-  elsif memory == 0
-    drives > 0 ? (drives += rest) : (graphics += rest)
-  end
+  extra = shares(rest, [network > 0, memory > 0, graphics > 0, drives > 0])
 
-  lines = memory == 0 ? [] of String : memory_panel(state, width, memory)
-  gpu_panel(gpus, width, graphics).each { |line| lines << line } if graphics > 0
-  disk_panel(snapshot.disks, width, drives).each { |line| lines << line } if drives > 0
-  network_panel(state, width, network).each { |line| lines << line } if network > 0
+  lines = memory == 0 ? [] of String : memory_panel(state, width, memory + extra[1])
+  gpu_panel(state, width, graphics, extra[2]).each { |line| lines << line } if graphics > 0
+  disk_panel(state, width, drives, extra[3]).each { |line| lines << line } if drives > 0
+  network_panel(state, width, network + extra[0]).each { |line| lines << line } if network > 0
   (height - lines.size).times { lines << " " * width }
   lines
+end
+
+# How many of *rest* rows each of the panels gets that are *shown*. The first
+# has them all until there are two for the second as well, and the others
+# join once there are three for each.
+pub def shares(rest : Int32, shown : Array(Bool)) : Array(Int32)
+  count = rest < 4 ? 1 : (rest < 9 ? 2 : rest // 3)
+  there = shown.count { |one| one }
+  count = there if count > there
+  given = 0
+  shown.map do |one|
+    next 0 if !one || given == count
+    given += 1
+    rest // count + (given <= rest % count ? 1 : 0)
+  end
 end
 
 # "used ■■■■■■  78%  24.6 GiB" in *width* columns.
@@ -296,16 +302,19 @@ def gpus_height(gpus : Array(GpuInfo), room : Int32) : Int32
   shown > 0 ? shown * 2 + 2 : 0
 end
 
-def gpu_panel(gpus : Array(GpuInfo), width : Int32, height : Int32) : Array(String)
+# In *height* rows, and below them the load of the busiest in *extra* more.
+def gpu_panel(state : State, width : Int32, height : Int32, extra : Int32) : Array(String)
+  gpus = state.snapshot.gpus
   inner = width - 2
+  history = graph(state.peaks(inner * 2) { |point| point.gpu }, inner, extra)
   if gpus.size == 1
     gpu = gpus[0]
     lines = [
       gauge("load", gpu.load, "", inner),
       gauge("memory", part(gpu.memory_used, gpu.memory_total), size_text(gpu.memory_used), inner),
-      paint(sensors_text(gpu), Palette.dim),
     ]
-    return panel("gpu", plain(gpu.name), lines, width, height, Palette.gpu)
+    lines << paint(sensors_text(gpu), Palette.dim) if height > 4
+    return panel("gpu", plain(gpu.name), lines + history, width, height + extra, Palette.gpu)
   end
 
   shown = (height - 2) // 2
@@ -316,7 +325,7 @@ def gpu_panel(gpus : Array(GpuInfo), width : Int32, height : Int32) : Array(Stri
     lines << fit(short_name(plain(gpu.name)), room) + " " + paint(sensors, Palette.dim)
     lines << meter(gpu.load, inner - 5 - 10) + paint(right("#{gpu.load.round.to_i}%", 5), Palette.load(gpu.load)) + right(size_text(gpu.memory_used), 10)
   end
-  panel("gpus", shown < gpus.size ? "#{shown} of #{gpus.size}" : "", lines, width, height, Palette.gpu)
+  panel("gpus", shown < gpus.size ? "#{shown} of #{gpus.size}" : "", lines + history, width, height + extra, Palette.gpu)
 end
 
 # A GPU's name without its maker's, which leaves room for the model.
@@ -346,19 +355,30 @@ def sensors_text(gpu : GpuInfo, fan : Bool = true) : String
 end
 
 # A drive a line: how full it is and what moves. Its name turns yellow when
-# it is kept busy.
-def disk_panel(disks : Array(DiskRow), width : Int32, height : Int32) : Array(String)
+# it is kept busy. In *extra* more rows what all of them read, and below it
+# what they write, each in the colour its letter has in the lines above.
+def disk_panel(state : State, width : Int32, height : Int32, extra : Int32) : Array(String)
+  disks = state.snapshot.disks
   inner = width - 2
   busiest = 0.0
   disks.each { |disk| busiest = disk.busy if disk.busy > busiest }
-  lines = disks.map do |disk|
+  lines = disks[0, height - 2].map do |disk|
     full = part(disk.total - disk.free, disk.total)
-    moved = " r #{rate_text(disk.read)}"
-    moved = fit(moved, 8) + fit(" w #{rate_text(disk.written)}", 8)
+    moved = " " + paint("r", Palette.disks) + paint(fit(" #{rate_text(disk.read)}", 6), Palette.text)
+    moved += " " + paint("w", Palette.sent) + paint(fit(" #{rate_text(disk.written)}", 6), Palette.text)
     letter = paint(fit("#{disk.letter}:", 3), disk.busy >= 80.0 ? Palette.warning : Palette.dim)
-    letter + meter(full, inner - 3 - 5 - 16) + paint(right("#{full.round.to_i}%", 5), Palette.load(full)) + paint(moved, Palette.text)
+    letter + meter(full, inner - 3 - 5 - 16) + paint(right("#{full.round.to_i}%", 5), Palette.load(full)) + moved
   end
-  panel("disks", "#{busiest.round.to_i}% busy", lines, width, height, Palette.disks)
+  # One row has no room for both.
+  if extra > 1
+    below = extra // 2
+    # Something is always written a little: as tall as 1 MiB/s at least.
+    read = state.peaks(inner * 2) { |point| point.read }
+    written = state.peaks(inner * 2) { |point| point.written }
+    strokes(scaled(read, 1048576.0), inner, extra - below).each { |row| lines << paint(row, Palette.disks) }
+    strokes(scaled(written, 1048576.0), inner, below).each { |row| lines << paint(row, Palette.sent) }
+  end
+  panel("disks", "#{busiest.round.to_i}% busy", lines, width, height + extra, Palette.disks)
 end
 
 def network_panel(state : State, width : Int32, height : Int32) : Array(String)

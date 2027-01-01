@@ -193,7 +193,9 @@ Two readings depend on your hardware:
 - What starts and ends between two samples is never seen. `-` makes the samples closer.
 - A suspended process stays so when wtop quits. What wtop itself runs in is not suspended, and no
   terminal is: you could not press the key that lets it go on.
-- A GPU's load is that of its busiest engine.
+- A GPU's load is that of its busiest engine. The graph below several GPUs is that of the busiest one.
+- The graphs of the disks are what all drives together read, and below it what they write, in the colours of
+  `r` and `w`. Like those of the GPU and the network they take the rows a taller terminal has to spare.
 - A process's GPU memory is what it has there now, which may be less than what Task Manager shows: its
   numbers can add up to more than the GPU has in use.
 - An integrated GPU's memory counts what it borrows from the machine's.

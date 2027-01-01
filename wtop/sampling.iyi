@@ -116,6 +116,13 @@ pub struct Snapshot
                  @watts : Int32 = 0, @battery : Battery? = nil)
   end
 
+  # The load of the busiest GPU.
+  def gpu_load : Float64
+    most = 0.0
+    @gpus.each { |gpu| most = gpu.load if gpu.load > most }
+    most
+  end
+
   # The same with other processes.
   def with(processes : Array(ProcessRow)) : Snapshot
     Snapshot.new(@time, @uptime, @cpu, @mhz, @cores, @memory, processes, @disks, @network, @gpus, @temperature, @watts, @battery)

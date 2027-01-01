@@ -1044,19 +1044,12 @@ pub class State
     @notice = "The #{what} was busiest here, at #{most.round.to_i}%, in the last #{span_text(@past.outline(@past.oldest).time, now)}"
   end
 
-  # That of the busiest one.
-  private def gpu_load(sample : Snapshot) : Float64
-    most = 0.0
-    sample.gpus.each { |gpu| most = gpu.load if gpu.load > most }
-    most
-  end
-
   private def load_of(sample : Snapshot) : Float64
     if @sort == SortKey::Memory || @sort == SortKey::Growth
       memory = sample.memory
       return memory.total == 0_u64 ? 0.0 : memory.used.to_f64 * 100.0 / memory.total.to_f64
     elsif @sort == SortKey::Gpu
-      return gpu_load(sample)
+      return sample.gpu_load
     end
     sample.cpu
   end

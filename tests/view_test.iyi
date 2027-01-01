@@ -6,7 +6,7 @@ import wtop/monitor::{State}
 import wtop/sampling::{DiskRow, NetworkRow, ProcessRow, Snapshot}
 import wtop/services::{Service}
 import wtop/sockets::{Socket}
-import wtop/view::{frame, short_name}
+import wtop/view::{frame, shares, short_name}
 import wtop/width::{width_of}
 import wtop/winapi::{Battery, MemoryInfo}
 
@@ -160,4 +160,86 @@ test "every GPU has its lines, whatever its driver tells" do
   assert one.includes?("─ gpu ─")
   assert one.includes?("─ An old one ─╮")
   assert !one.includes?("°C")
+end
+
+# A machine after *count* samples, whose GPU and drive do something in the
+# last *busy* of them: the drive reads, and writes half of that.
+def worked(count : Int32, busy : Int32, gpus : Int32 = 1) : State
+  rest = machine(4, 0, 0)
+  state = State.new(rest, "CPU")
+  count.times do |at|
+    works = at >= count - busy
+    cards = [] of GpuInfo
+    gpus.times { |i| cards << GpuInfo.new("Card #{i}", works && i == gpus - 1 ? 100.0 : 0.0, GIB, GIB * 8_u64) }
+    state.update(Snapshot.new(
+      time: (at + 1).to_u64 * 10_000_000_u64, uptime: 0_u64, cpu: 1.0, mhz: 0, cores: rest.cores, memory: rest.memory, processes: [] of ProcessRow,
+      disks: [DiskRow.new("C", GIB * 2_u64, GIB, works ? 4194304.0 : 0.0, works ? 2097152.0 : 0.0, 50.0), DiskRow.new("D", GIB, GIB, 0.0, 0.0, 0.0)],
+      network: NetworkRow.new("Ethernet", 0.0, 0.0), gpus: cards
+    ))
+  end
+  state
+end
+
+# The lines of the panel with *title* beside the processes, without its edges.
+def inside(state : State, title : String, rows : Int32) : Array(String)
+  found = [] of String
+  there = false
+  frame(state, 120, rows).each do |line|
+    text = Ansi.strip(line).chars[0, 36].join
+    break if there && text.starts_with?("╰")
+    found << text.chars[1, 34].join if there
+    there = true if text.starts_with?("╭─ #{title} ")
+  end
+  found
+end
+
+test "the GPU and the disks have graphs once there are rows to spare" do
+  # Four columns of dots are two characters, at the right edge.
+  state = worked(60, 4)
+  assert_eq 2, inside(state, "gpu", 30).size
+  assert_eq 2, inside(state, "disks", 30).size
+  gpu = inside(state, "gpu", 60)
+  assert gpu.size > 4
+  gpu[2, gpu.size - 2].each { |line| assert_eq " " * 32 + "⣿⣿", line }
+  disks = inside(state, "disks", 60)
+  assert disks.size > 5
+  # What is read and what is written are each as tall as their most.
+  disks[2, disks.size - 2].each { |line| assert_eq " " * 32 + "⣿⣿", line }
+end
+
+test "the graphs of the GPU and the disks go back in time with the rest" do
+  state = worked(60, 4)
+  KeyEvent.parse_all("[[[[").each { |key| state.press(key) }
+  ["gpu", "disks"].each do |title|
+    lines = inside(state, title, 60)
+    assert lines.size > 4
+    lines[2, lines.size - 2].each { |line| assert_eq " " * 34, line }
+  end
+end
+
+test "the graph of several GPUs is that of the busiest" do
+  lines = inside(worked(60, 4, 3), "gpus", 70)
+  assert lines.size > 6
+  lines[6, lines.size - 6].each { |line| assert_eq " " * 32 + "⣿⣿", line }
+end
+
+test "a drive that hardly does anything has a low graph" do
+  rest = machine(4, 0, 0)
+  state = State.new(rest, "CPU")
+  calm = [DiskRow.new("C", GIB, GIB, 20480.0, 20480.0, 1.0)]
+  quiet = Snapshot.new(time: 1_u64, uptime: 0_u64, cpu: 1.0, mhz: 0, cores: rest.cores, memory: rest.memory, processes: [] of ProcessRow,
+    disks: calm, network: rest.network, gpus: [] of GpuInfo)
+  state.update(quiet)
+  lines = inside(state, "disks", 60)
+  assert_eq " " * 33 + "⢀", lines[lines.size - 1]
+  assert_eq " " * 34, lines[1]
+end
+
+test "the rows that are left go to every panel that is shown" do
+  all = [true, true, true, true]
+  assert_eq [[3, 0, 0, 0], [2, 2, 0, 0], [4, 4, 0, 0], [3, 3, 3, 0], [4, 4, 3, 0], [3, 3, 3, 3], [5, 4, 4, 4]],
+    [3, 4, 8, 9, 11, 12, 17].map { |rest| shares(rest, all) }
+  assert_eq [0, 20, 0, 0], shares(20, [false, true, false, false])
+  assert_eq [0, 0, 10, 10], shares(20, [false, false, true, true])
+  assert_eq [0, 0, 0, 0], shares(20, [false, false, false, false])
 end

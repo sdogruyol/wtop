@@ -11,6 +11,10 @@ pub struct Point
   getter memory : Float32
   getter down : Float32
   getter up : Float32
+  getter gpu : Float32
+  # Of all drives together.
+  getter read : Float32
+  getter written : Float32
 
   def initialize(snapshot : Snapshot)
     memory = snapshot.memory
@@ -18,6 +22,15 @@ pub struct Point
     @memory = memory.total == 0_u64 ? 0.0_f32 : (memory.used.to_f64 * 100.0 / memory.total.to_f64).to_f32
     @down = snapshot.network.down.to_f32
     @up = snapshot.network.up.to_f32
+    @gpu = snapshot.gpu_load.to_f32
+    read = 0.0
+    written = 0.0
+    snapshot.disks.each do |disk|
+      read += disk.read
+      written += disk.written
+    end
+    @read = read.to_f32
+    @written = written.to_f32
   end
 end
 
