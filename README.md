@@ -221,8 +221,9 @@ Two readings depend on your hardware:
 
 </details>
 
-So far wtop has run on Windows 11 with an Intel processor and an NVIDIA card. AMD and Intel GPUs are
-covered by tests, but not yet tried on real ones: if you have one, please
+So far wtop has run on Windows 11 with an Intel processor and an NVIDIA card, and on a laptop with an AMD
+processor and its integrated Radeon. AMD cards and Intel GPUs are covered by tests, but not yet tried on
+real ones: if you have one, please
 [open an issue](https://github.com/sdogruyol/wtop/issues) with what `wtop --once 120x40` prints.
 
 ## Development
