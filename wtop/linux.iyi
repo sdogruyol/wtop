@@ -342,9 +342,36 @@ pub def linux_rows(before : Hash(UInt64, RawLinux), after : Array(RawLinux), spa
   end
 end
 
-# The answer to PORTS: the sockets whose process is known, and the ports that
-# are open in one that is not.
-pub def linux_sockets(text : String, distribution : Int32) : {Array(Socket), Array(Int32)}
+# What a distribution answered to PORTS: the *sockets* whose process is known,
+# the process each of those belongs to by its inode, and the inode and the port
+# of those that are open in a process that is not known.
+pub struct Ports
+  getter sockets : Array(Socket)
+  getter owners : Hash(UInt64, UInt64)
+  getter unknown : Array({UInt64, Int32})
+
+  def initialize(@sockets : Array(Socket), @owners : Hash(UInt64, UInt64), @unknown : Array({UInt64, Int32}))
+  end
+end
+
+# The sockets in the answers of several distributions, and the ports that are
+# open in a process none of them knows. Those of WSL 2 have one network: each
+# tells of every socket, but only of its own processes.
+pub def united(answers : Array(Ports)) : {Array(Socket), Array(Int32)}
+  sockets = [] of Socket
+  unknown = [] of Int32
+  answers.each do |answer|
+    answer.sockets.each { |socket| sockets << socket }
+    answer.unknown.each do |inode, port|
+      next if unknown.includes?(port) || answers.any? { |other| other.owners.has_key?(inode) }
+      unknown << port
+    end
+  end
+  {sockets, unknown}
+end
+
+# The answer to PORTS.
+pub def linux_sockets(text : String, distribution : Int32) : Ports
   owners = Hash(UInt64, UInt64).new
   pid = 0_u64
   split = text.byte_index("\n/proc/")
@@ -361,7 +388,7 @@ pub def linux_sockets(text : String, distribution : Int32) : {Array(Socket), Arr
     at = stop + 1
   end
   sockets = [] of Socket
-  unknown = [] of Int32
+  unknown = [] of {UInt64, Int32}
   tcp = true
   at = 0
   while at < split
@@ -379,14 +406,15 @@ pub def linux_sockets(text : String, distribution : Int32) : {Array(Socket), Arr
     listens = tcp ? fields[3] == "0A" : true
     next unless listens || fields[3] == "01"
     port = (hex(fields[1].split(':')[1]? || "") & 0xFFFF_u64).to_i32
-    owner = owners[number_at(fields[9], 0)]?
+    inode = number_at(fields[9], 0)
+    owner = owners[inode]?
     if owner.is_a?(UInt64)
       sockets << Socket.new(pid_in(distribution, owner), tcp, port, listens ? "" : far_end(fields[2]))
     elsif listens
-      unknown << port unless unknown.includes?(port)
+      unknown << {inode, port}
     end
   end
-  {sockets, unknown}
+  Ports.new(sockets, owners, unknown)
 end
 
 def hex(text : String) : UInt64
@@ -497,6 +525,8 @@ class Distribution
   getter number : Int32
   getter rows : Array(ProcessRow)
   getter listing : Listing?
+  # What it last said of its sockets.
+  getter ports : Ports?
   @shell : Child
   # The last line of every answer.
   @last : String
@@ -510,6 +540,7 @@ class Distribution
   def initialize(@name : String, @number : Int32, @shell : Child)
     @rows = [] of ProcessRow
     @listing = nil
+    @ports = nil
     @last = ".end #{Time.monotonic_nanoseconds}"
     @heard = ""
     @asked = nil
@@ -584,6 +615,10 @@ class Distribution
     nil
   end
 
+  def take(ports : Ports) : Nil
+    @ports = ports
+  end
+
   def close : Nil
     @shell.close
   end
@@ -601,8 +636,7 @@ pub class Shells
   # Every distribution there was: the place of its name is its number, less 1.
   @names : Array(String)
   @problem : String
-  @sockets : Array(Socket)
-  @unknown : Array(Int32)
+  # Whether one has told of its sockets since they were last taken.
   @connected : Bool
   @about : About?
   @outcomes : Array(Outcome)
@@ -617,8 +651,6 @@ pub class Shells
     @open = [] of Distribution
     @names = [] of String
     @problem = ""
-    @sockets = [] of Socket
-    @unknown = [] of Int32
     @connected = false
     @about = nil
     @outcomes = [] of Outcome
@@ -640,8 +672,6 @@ pub class Shells
     list = @list
     list.close if list.is_a?(Child)
     @list = nil
-    @sockets = [] of Socket
-    @unknown = [] of Int32
     @connected = false
     @about = nil
     @outcomes = [] of Outcome
@@ -757,11 +787,7 @@ pub class Shells
       end
       @problem = "#{distribution.name} does not say what runs in it" if found.nil? && distribution.listing.nil?
     in Question::Ports
-      found = linux_sockets(answer, distribution.number)
-      # Those of the others stay.
-      @sockets = @sockets.reject { |socket| (socket.pid >> 32).to_i32 == distribution.number }
-      found[0].each { |socket| @sockets << socket }
-      @unknown = found[1]
+      distribution.take(linux_sockets(answer, distribution.number))
       @connected = true
     in Question::About
       lines = answer.split('\n')
@@ -830,7 +856,12 @@ pub class Shells
   def take_sockets : {Array(Socket), Array(Int32)}?
     return nil unless @connected
     @connected = false
-    {@sockets, @unknown}
+    answers = [] of Ports
+    @open.each do |distribution|
+      ports = distribution.ports
+      answers << ports if ports.is_a?(Ports)
+    end
+    united(answers)
   end
 
   def take_about : About?

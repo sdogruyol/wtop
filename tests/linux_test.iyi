@@ -3,7 +3,7 @@ module tests/linux_test
 import std/int
 import std/float
 import std/text
-import wtop/linux::{Command, LinuxMemory, Listing, Outcome, RawLinux, distribution_of, linux_rows, linux_sockets, listing, pid_in, running, signalling}
+import wtop/linux::{Command, LinuxMemory, Listing, Outcome, Ports, RawLinux, distribution_of, linux_rows, linux_sockets, listing, pid_in, running, signalling, united}
 import wtop/sampling::{ProcessRow}
 
 HEAD = "7991.05 63000.10\nMemTotal:       24000000 kB\nMemFree:        12000000 kB\nMemAvailable:   21000000 kB\n" +
@@ -121,13 +121,34 @@ SOCKETS = "==> /proc/net/tcp <==\n  sl  local_address rem_address   st tx_queue 
 
 test "the ports and connections of Linux are those of its processes" do
   found = linux_sockets(SOCKETS, 1)
-  told = found[0].map { |socket| "#{socket.pid & 0xFFFF_u64} #{socket.tcp ? "tcp" : "udp"} #{socket.port} #{socket.remote}" }
+  told = found.sockets.map { |socket| "#{socket.pid & 0xFFFF_u64} #{socket.tcp ? "tcp" : "udp"} #{socket.port} #{socket.remote}" }
   assert_eq ["41 tcp 3000 ", "41 tcp 3000 192.168.1.1:443", "43 tcp 8080 ", "43 tcp 8080 [2001:db8::1]:443", "43 udp 5353 "], told
   # Whose this one is, only root is told.
-  assert_eq [53], found[1]
-  assert_eq pid_in(1, 41_u64), found[0][0].pid
-  assert linux_sockets("", 1)[0].empty?
-  assert linux_sockets("/proc/41/fd:\nsocket:[1]", 1)[0].empty?
+  assert_eq [{222_u64, 53}], found.unknown
+  assert_eq pid_in(1, 41_u64), found.sockets[0].pid
+  assert linux_sockets("", 1).sockets.empty?
+  assert linux_sockets("/proc/41/fd:\nsocket:[1]", 1).sockets.empty?
+end
+
+# All distributions of WSL 2 have one network, and so the same tables, but
+# each knows only its own processes.
+test "a port is only unknown if no distribution knows whose it is" do
+  tables = SOCKETS[0, SOCKETS.byte_index("/proc/41/fd:") || 0]
+  one = linux_sockets(SOCKETS, 1)
+  resolver = linux_sockets(tables + "/proc/7/fd:\nlrwx------ 1 1000 1000 64 Dec 23 12:00 3 -> socket:[222]\n", 2)
+  idle = linux_sockets(tables + "/proc/7/fd:\n", 3)
+  assert_eq [53], united([one])[1]
+  # Whichever of them answered last.
+  [[one, resolver], [resolver, one], [one, resolver, idle], [idle, resolver, one]].each do |answers|
+    found = united(answers)
+    assert_eq [] of Int32, found[1]
+    assert_eq 6, found[0].size
+    assert found[0].any? { |socket| socket.pid == pid_in(2, 7_u64) && socket.port == 53 }
+  end
+  # Told of once, though each tells of it.
+  [[one, idle], [idle, one]].each { |answers| assert_eq [53], united(answers)[1] }
+  none = [] of Ports
+  assert united(none)[0].empty? && united(none)[1].empty?
 end
 
 def wide(text : String) : String
